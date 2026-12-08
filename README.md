@@ -8,9 +8,9 @@ capture device. A genuine DualSense of your own stays attached to the board's US
 everything the console asks of a controller; the board supplies only the input: sticks, buttons,
 triggers, touch and motion.
 
-> **Status: early development.** The protocol core and the host SDK work and are tested against a
-> virtual board; the firmware enumerates as a DualSense but takes no network input yet. See the
-> [roadmap](#roadmap).
+> **Status: early development.** The protocol core, the host SDK and a reference agent work and are
+> tested against a virtual board; the firmware enumerates as a DualSense but takes no network input
+> yet. See the [roadmap](#roadmap).
 
 ## How it works
 
@@ -48,6 +48,7 @@ Per controller:
 | [`firmware/`](firmware/) | Teensy 4.1 firmware (PlatformIO, Teensyduino core) |
 | [`sdk/`](sdk/) | C++ host library: sessions with any number of boards over UDP, discovery, and a virtual board for working without the hardware |
 | [`apps/ds5e/`](apps/ds5e/) | Command-line tool: `discover`, `sim`, `monitor`, `pattern` |
+| [`apps/agent/`](apps/agent/) | Reference agent (SDL3): a gamepad and the keyboard drive a board, and the console's rumble, lightbar and player LEDs come back to the pad |
 
 ## Building
 
@@ -57,13 +58,24 @@ Firmware ([PlatformIO Core](https://platformio.org/install/cli)):
 pio run -d firmware
 ```
 
-SDK and command-line tool (CMake 3.25+ and a C++20 compiler: MSVC or Clang on Windows, GCC or
-Clang on Linux):
+SDK, command-line tool and agent (CMake 3.25+ and a C++20 compiler: MSVC or Clang on Windows, GCC
+or Clang on Linux):
 
 ```sh
 cmake -S . -B build
 cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
+```
+
+The agent also needs [SDL3](https://libsdl.org) and is left out without it. On Windows the CMake
+presets build SDL3 with [vcpkg](https://vcpkg.io) (point `VCPKG_ROOT` at a vcpkg clone); on Linux,
+install the distribution's package (`libsdl3-dev` on Debian 13 or Ubuntu 26.04) and use the `linux`
+preset:
+
+```sh
+cmake --preset windows          # windows-clang: Clang with Ninja; linux on Linux
+cmake --build --preset windows
+ctest --preset windows
 ```
 
 Without a board, a virtual one stands in. In one terminal:
@@ -78,6 +90,41 @@ and in another, a test pattern for it, or a view of its status:
 ds5e pattern 127.0.0.1 --dev
 ds5e monitor 127.0.0.1 --dev
 ```
+
+## Agent
+
+`ds5e-agent` drives a board from a gamepad on the host (a DualSense, a DualShock 4, an Xbox pad or
+anything else SDL knows) and, while its window has the focus, from the keyboard. Input goes out as
+it changes; the console's rumble, lightbar colour and player LEDs come back to the pad.
+
+```sh
+ds5e-agent --list-pads                                  # the gamepads SDL sees, by index
+ds5e-agent 192.168.1.50 --key <64 hex digits> --pad 0
+ds5e-agent 127.0.0.1 --dev --keys epsxe --deadzone 8    # against ds5e sim --dev
+```
+
+Buttons map by position: the bottom face button is Cross (A on an Xbox pad), the right one Circle;
+Back or View is Create, Start or Menu is Options, the guide button is PS. A DualSense's mute button
+stays mute, and an Xbox Share button clicks the touchpad. Touch and motion pass through when the
+pad has them (`--no-motion` keeps the gyro and accelerometer out). `--deadzone` helps a worn stick
+that never rests at the centre; otherwise games apply their own. `--no-window` runs without a
+window, and so without the keyboard, until Ctrl+C; `--verbose` prints the board's status and what
+the console sends back. `ds5e sim --dev --demo-feedback` plays the console's side of that.
+
+Keyboard presets (`ds5e-agent --list-keys` prints them in full):
+
+| Input | `chiaki` (default: chiaki-ng's keys) | `epsxe` (ePSXe's keys, sticks added) |
+|---|---|---|
+| Cross, Circle, Square, Triangle | Return, Backspace, `\`, C | Z, X, S, D |
+| D-pad | arrows | arrows |
+| L1, R1, L2, R2 | 2, 3, 1, 4 | W, E, Q, R |
+| L3, R3 | 5, 6 | Y, U |
+| Options, Create | O, F | V, C |
+| PS, touchpad click, mute | Escape, T, none | Escape, Tab, M |
+| Left stick up, down, left, right | Insert, Delete, `[`, `]` | T, G, F, H |
+| Right stick up, down, left, right | Page Up, Page Down, `-`, `=` | I, K, J, L |
+
+A short tap still reaches the console: every press lasts at least 60 ms.
 
 ## Roadmap
 
