@@ -28,13 +28,24 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # The newest Visual Studio on the runner, whichever it is: CMake picks it.
       - name: Configure (MSVC)
         if: matrix.compiler == 'msvc'
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DDS5E_WERROR=ON
+        run: cmake -S . -B build -A x64 -DDS5E_WERROR=ON
 
+      # The Clang that Visual Studio ships. Its STL refuses a Clang older than the one it was
+      # released with, and the LLVM installed beside it on the runner can be older (Clang 20 beside
+      # Visual Studio 2026, whose STL wants 22).
       - name: Configure (Clang)
         if: matrix.compiler == 'clang'
-        run: cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DDS5E_WERROR=ON
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath
+          if (-not $vs) { throw "no Visual Studio with its Clang component on this runner" }
+          $bin = (Join-Path $vs 'VC\Tools\Llvm\x64\bin') -replace '\\', '/'
+          $cc = "$bin/clang.exe"
+          $cxx = if (Test-Path "$bin/clang++.exe") { "$bin/clang++.exe" } else { $cc }
+          & $cxx --version
+          cmake -S . -B build -G Ninja "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DDS5E_WERROR=ON
 
       - name: Build
         run: cmake --build build --config ${{ matrix.config }}
