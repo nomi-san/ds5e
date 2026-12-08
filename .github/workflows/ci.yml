@@ -116,8 +116,9 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
-  # The Teensy 4.1 firmware with the protocol library. The descriptor capture is local to the
-  # bench and absent here, so the USB mirror is built without its descriptors.
+  # The Teensy 4.1 firmware with the protocol library, in both environments: setup mode as it ships,
+  # and the mirror. The descriptor capture is local to the bench and absent here, so the USB mirror
+  # is built without its descriptors.
   firmware:
     name: Firmware, Teensy 4.1
     runs-on: ubuntu-latest
@@ -134,7 +135,7 @@ jobs:
         run: python3 -m venv ~/pio-venv && ~/pio-venv/bin/pip install --quiet platformio
 
       - name: Build
-        run: ~/pio-venv/bin/pio run -d firmware
+        run: ~/pio-venv/bin/pio run -d firmware -e teensy41 -e teensy41_mirror
 
   # The wire vectors in the C++ tests are the bytes protocol/tests/vectors.py builds with Python's
   # own struct and hmac: every line it prints must be in the tests (input and setup protocol).
