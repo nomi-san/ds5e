@@ -14,13 +14,11 @@ triggers, touch and motion.
 
 ## How it works
 
-```
- host PC --- UDP.authenticated
-                |
-                v
-            Teensy 4.1 --- USB (device) --> PS5
-                |
-                *-- USB (host) --> your DualSense
+```mermaid
+flowchart TD
+    host["host PC"] -->|"UDP (authenticated)"| teensy["Teensy 4.1"]
+    teensy -->|"USB (device)"| ps5["PS5"]
+    teensy -->|"USB (host)"| ds["your DualSense"]
 ```
 
 - **Transparent.** The board presents your DualSense's own USB descriptors and passes every request
