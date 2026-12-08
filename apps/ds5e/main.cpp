@@ -92,24 +92,6 @@ Args parse(int argc, char** argv, int first, const std::vector<std::string_view>
     return a;
 }
 
-bool parse_hex_key(std::string_view text, uint8_t key[DS5E_KEY_SIZE])
-{
-    if (text.size() != 2 * DS5E_KEY_SIZE) return false;
-    auto nibble = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    for (size_t i = 0; i < DS5E_KEY_SIZE; ++i) {
-        const int hi = nibble(text[2 * i]);
-        const int lo = nibble(text[2 * i + 1]);
-        if (hi < 0 || lo < 0) return false;
-        key[i] = static_cast<uint8_t>(hi << 4 | lo);
-    }
-    return true;
-}
-
 // --key HEX or --dev; prints why not and returns false.
 bool read_auth(const Args& a, uint8_t key[DS5E_KEY_SIZE], bool& development)
 {
@@ -119,7 +101,7 @@ bool read_auth(const Args& a, uint8_t key[DS5E_KEY_SIZE], bool& development)
         std::fprintf(stderr, "give either --key HEX or --dev\n");
         return false;
     }
-    if (hex && !parse_hex_key(*hex, key)) {
+    if (hex && !ds5e::parse_key(*hex, key)) {
         std::fprintf(stderr, "--key wants 64 hex digits\n");
         return false;
     }
