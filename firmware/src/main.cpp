@@ -1,19 +1,55 @@
 // ds5e firmware for the Teensy 4.1. MIT License.
 //
-// M1: USB1 presents the DualSense mirror (see ds5_mirror.cpp). Debug console on Serial1
-// (pin 1 TX, pin 0 RX, 115200 baud).
+// Without a DualSense on USB2 the board starts in setup mode (setup_mode.cpp, docs/setup-protocol.md);
+// with one, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). Debug console
+// on Serial1 (pin 1 TX, pin 0 RX, 115200 baud).
 #include <Arduino.h>
 #include <ds5e/protocol.h>
+#include <ds5e/setup.hpp>
 #include <ds5e/sha256.hpp>
 #include <ds5e/wire.hpp>
 #include <string.h>
 
 #include "ds5_mirror.h"
+#include "identity.h"
+#include "setup_mode.h"
+#include "storage.h"
 #include "usb_device.h"
 
 namespace {
 
 constexpr uint32_t kConsoleBaud = 115200;
+
+bool in_setup_mode;
+
+// Normal mode needs the DualSense on USB2. Until the USB host side exists (M3) the board takes it as
+// absent, unless the build says otherwise (the teensy41_mirror environment).
+bool auth_pad_present()
+{
+#ifdef DS5E_ASSUME_AUTH_PAD
+    return true;
+#else
+    return false;
+#endif
+}
+
+void print_stored(const ds5e::BoardSetup& s, uint32_t saves, bool intact)
+{
+    if (!intact) {
+        Serial1.println("setup: none stored");
+        return;
+    }
+    const ds5e_setup_config& c = s.config;
+    if (!s.set_up()) {
+        Serial1.printf("setup: not set up, %lu writes\r\n", static_cast<unsigned long>(saves));
+        return;
+    }
+    const uint16_t port = c.port;
+    Serial1.printf("setup: %u.%u.%u.%u mask %u.%u.%u.%u gateway %u.%u.%u.%u port %u, %s, %lu writes\r\n",
+                   c.address[0], c.address[1], c.address[2], c.address[3], c.netmask[0], c.netmask[1], c.netmask[2],
+                   c.netmask[3], c.gateway[0], c.gateway[1], c.gateway[2], c.gateway[3], port ? port : DS5E_DEFAULT_PORT,
+                   c.auth_mode == DS5E_AUTH_HMAC_SHA256 ? "HMAC" : "development mode", static_cast<unsigned long>(saves));
+}
 
 void print_event(const usbdev::Event& e)
 {
@@ -84,14 +120,36 @@ void setup()
 {
     pinMode(LED_BUILTIN, OUTPUT);
     Serial1.begin(kConsoleBaud);
-    Serial1.printf("ds5e firmware, protocol v%u\r\n", DS5E_PROTOCOL_VERSION);
+    Serial1.printf("ds5e firmware %lu.%lu.%lu, protocol v%u\r\n", identity::kFirmwareVersion >> 16,
+                   identity::kFirmwareVersion >> 8 & 0xFF, identity::kFirmwareVersion & 0xFF, DS5E_PROTOCOL_VERSION);
     protocol_self_test();
-    if (!ds5::begin()) Serial1.println("no descriptor source compiled in: USB1 stays off");
+
+    ds5e::BoardSetup stored;
+    uint32_t saves = 0;
+    const bool intact = storage::load(stored, saves);
+    print_stored(stored, saves, intact);
+
+    if (auth_pad_present()) {
+        Serial1.println("mode: normal");
+        if (!ds5::begin()) Serial1.println("no descriptor source compiled in: USB1 stays off");
+        return;
+    }
+    Serial1.println("mode: setup, no DualSense on the host port");
+    ds5e::SetupBoard::Identity id;
+    id.board_id = identity::board_id();
+    id.firmware_version = identity::kFirmwareVersion;
+    identity::mac_address(id.mac);
+    setup_mode::begin(id, stored, saves);
+    in_setup_mode = true;
 }
 
 void loop()
 {
     usbdev::Event e;
     while (usbdev::pop_event(e)) print_event(e);
-    ds5::poll();
+    if (in_setup_mode) {
+        setup_mode::poll();
+    } else {
+        ds5::poll();
+    }
 }
