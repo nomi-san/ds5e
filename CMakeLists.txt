@@ -15,6 +15,11 @@ option(DS5E_WERROR "Treat compiler warnings as errors" OFF)
 
 include(CTest)
 
+# Windows headers without their rarely used parts and without the min and max macros.
+if(WIN32)
+    add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
 # Warning sets: ds5e_warnings for all code, ds5e_strict_warnings adds conversion checks.
 function(ds5e_warnings target)
     if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
