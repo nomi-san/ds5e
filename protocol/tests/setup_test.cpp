@@ -360,6 +360,15 @@ TEST(setup_board_stalls_and_bad_requests)
     CHECK(!board.set_report(9, buf, 5));
     CHECK(!board.set_report(DS5E_SETUP_REPORT_CONFIG, buf, 0));
 
+    // Padded to the longest feature report, as Windows sends it: the padding is ignored.
+    uint8_t padded[1 + DS5E_SETUP_INFO_SIZE] = {};
+    padded[0] = DS5E_SETUP_REPORT_CONFIG;
+    padded[1] = DS5E_AUTH_NONE;
+    padded[33] = 0xEE;  // past CONFIG
+    CHECK(board.set_report(DS5E_SETUP_REPORT_CONFIG, padded, sizeof padded));
+    const ds5e_setup_config config = read_config(board);
+    CHECK_BYTES(&config, padded + 1, sizeof config);
+
     // Well formed but refused: INFO's result says why.
     ds5e_setup_command c{};
     c.command = DS5E_SETUP_CMD_REBOOT;
