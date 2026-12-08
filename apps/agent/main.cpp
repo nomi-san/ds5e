@@ -556,7 +556,8 @@ int main(int argc, char** argv)
             }
         }
         if (feedback_new) {
-            output.apply(feedback.output_report, feedback.report_length);
+            // Each FEEDBACK holds all the console has set; empty after a USB reset (rumble stops).
+            output = ds5e::DualSenseOutput::from_feedback(feedback);
             rumble = ds5e::rumble_for(output, feedback.haptic_left, feedback.haptic_right);
             have_feedback = true;
             show_feedback(pad, output, rumble);

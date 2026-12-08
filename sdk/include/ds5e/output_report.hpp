@@ -1,12 +1,16 @@
 // The console's DualSense output report (USB report 0x02, 48 bytes) as FEEDBACK carries it: what a
 // host shows on its own pad. MIT License.
 //
-// A report updates only the parts its valid flags name, so the parts are merged across reports.
-// Layout as the Linux hid-playstation driver documents it, the report ID at byte 0.
+// FEEDBACK's report holds everything the console has set (spec §8.5), so each one is decoded on its
+// own (from_feedback). apply() merges by the valid flags as a DualSense does, so it also takes the
+// console's own reports one after another. Layout as the Linux hid-playstation driver documents it,
+// the report ID at byte 0.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
+
+#include "ds5e/protocol.h"
 
 namespace ds5e {
 
@@ -32,6 +36,10 @@ struct DualSenseOutput {
 
     // Merges one report: false, and nothing changed, unless it is a whole USB output report.
     bool apply(const uint8_t* report, size_t length);
+
+    // A FEEDBACK's report on its own: nothing set while its report_length is 0 (before the console's
+    // first report, and after a USB reset).
+    static DualSenseOutput from_feedback(const ds5e_feedback& feedback);
 };
 
 // SDL's rumble, 0 .. 65535 per motor, for what the console asks: the larger of the motors and the

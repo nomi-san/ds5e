@@ -199,6 +199,27 @@ TEST(output_report_rumble)
     CHECK(r.low == 0xFFFF && r.high == 0x3030);
 }
 
+TEST(output_report_from_feedback)
+{
+    ds5e_feedback f{};
+    DualSenseOutput out = DualSenseOutput::from_feedback(f);  // nothing set yet
+    CHECK(!out.rumble_set && !out.lightbar_set && !out.player_leds_set);
+    f.report_length = DS5E_OUTPUT_REPORT_SIZE;
+    f.output_report[0] = 0x02;
+    f.output_report[1] = 0x01;
+    f.output_report[2] = 0x04;
+    f.output_report[4] = 0x80;
+    f.output_report[47] = 0x7F;
+    out = DualSenseOutput::from_feedback(f);
+    CHECK(out.rumble_set && out.motor_left == 0x80);
+    CHECK(out.lightbar_set && out.blue == 0x7F);
+    f.report_length = 0;  // after a USB reset: nothing from before stays
+    std::memset(f.output_report, 0, sizeof f.output_report);
+    out = DualSenseOutput::from_feedback(f);
+    CHECK(!out.rumble_set && !out.lightbar_set);
+    CHECK(rumble_for(out, 0, 0).low == 0);
+}
+
 TEST(output_report_player_number)
 {
     CHECK_EQ(player_number(0x04), 1);

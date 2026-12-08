@@ -65,6 +65,13 @@ bool DualSenseOutput::apply(const uint8_t* r, size_t length)
     return true;
 }
 
+DualSenseOutput DualSenseOutput::from_feedback(const ds5e_feedback& feedback)
+{
+    DualSenseOutput out;
+    out.apply(feedback.output_report, feedback.report_length);
+    return out;
+}
+
 Rumble rumble_for(const DualSenseOutput& output, uint8_t haptic_left, uint8_t haptic_right)
 {
     const uint8_t left = output.rumble_set ? output.motor_left : 0;
