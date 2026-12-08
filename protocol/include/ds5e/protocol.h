@@ -100,8 +100,8 @@ typedef struct ds5e_state {          /* spec §7 */
     uint8_t  flags;                  /* DS5E_STATE_* */
     uint16_t touch0_x, touch0_y;     /* 0..1919, 0..1079 */
     uint16_t touch1_x, touch1_y;
-    int16_t  gyro[3];                /* provisional: 1/16 deg/s, pitch, yaw, roll */
-    int16_t  accel[3];               /* provisional: 1/4096 g, x, y, z */
+    int16_t  gyro[3];                /* 1/16 deg/s about x, y, z; right-hand rule (spec §7.5) */
+    int16_t  accel[3];               /* 1/4096 g; x right, y out of the face, z toward the player */
     uint32_t reserved;
 } ds5e_state;
 
@@ -152,7 +152,8 @@ DS5E_STATIC_ASSERT(offsetof(ds5e_status, ctl_failed) == 32, "STATUS.ctl_failed a
 
 /* ---- Field values ----------------------------------------------------------------------- */
 
-/* ds5e_state.buttons (spec §7.2). Bits 6-7 are reserved: the board derives L2/R2 from l2/r2. */
+/* ds5e_state.buttons (spec §7.2). Bits 6-7 are reserved: the board sets the L2/R2 bits itself
+   whenever l2/r2 is non-zero. */
 #define DS5E_BTN_SQUARE    (1u << 0)
 #define DS5E_BTN_CROSS     (1u << 1)
 #define DS5E_BTN_CIRCLE    (1u << 2)
@@ -190,8 +191,8 @@ DS5E_STATIC_ASSERT(offsetof(ds5e_status, ctl_failed) == 32, "STATUS.ctl_failed a
 #define DS5E_STICK_CENTER         128u
 #define DS5E_TOUCH_WIDTH          1920u
 #define DS5E_TOUCH_HEIGHT         1080u
-#define DS5E_GYRO_UNITS_PER_DPS   16   /* provisional */
-#define DS5E_ACCEL_UNITS_PER_G    4096 /* provisional */
+#define DS5E_GYRO_UNITS_PER_DPS   16
+#define DS5E_ACCEL_UNITS_PER_G    4096
 
 /* ds5e_open.subscribe (spec §8.3). */
 #define DS5E_SUB_STATUS           0x1u

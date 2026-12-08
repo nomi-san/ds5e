@@ -169,8 +169,8 @@ goes neutral (§7.6) until the next valid STATE. The session stays open.
 | 18 | 2 | `touch0_y` | |
 | 20 | 2 | `touch1_x` | |
 | 22 | 2 | `touch1_y` | |
-| 24 | 6 | `gyro[3]` | int16 ×3, *provisional*, §7.5 |
-| 30 | 6 | `accel[3]` | int16 ×3, *provisional*, §7.5 |
+| 24 | 6 | `gyro[3]` | int16 ×3, §7.5 |
+| 30 | 6 | `accel[3]` | int16 ×3, §7.5 |
 | 36 | 4 | reserved | 0 |
 
 The board applies the newest STATE to the controller's next USB input report. States are not queued.
@@ -190,7 +190,7 @@ linearly onto 0 … 255 with its zero at 128. Sources with +Y meaning up (XInput
 | 3 | Triangle |
 | 4 | L1 |
 | 5 | R1 |
-| 6–7 | Reserved, 0. The board derives the L2/R2 button bits from `l2`/`r2` |
+| 6–7 | Reserved, 0. The board sets the L2/R2 button bits itself whenever `l2`/`r2` is non-zero, as the controller does |
 | 8 | Create |
 | 9 | Options |
 | 10 | L3 |
@@ -213,7 +213,7 @@ top to bottom. A point counts only while its active flag is set; the coordinates
 are ignored. The board assigns contact identifiers: each time a point becomes active it gets a new one.
 Hosts that read another touch surface scale both axes to this resolution.
 
-### 7.5 Motion (*provisional*)
+### 7.5 Motion
 
 `imu_source`:
 
@@ -224,10 +224,18 @@ Hosts that read another touch surface scale both axes to this resolution.
 | 2 | The board's attached DualSense's own sensors |
 | 3 | Reserved; treated as 0 |
 
-- `gyro`: angular rate in 1/16 °/s per unit, order pitch, yaw, roll.
-- `accel`: acceleration in 1/4096 g per unit, order x, y, z.
-- Axis directions are fixed when v1 is frozen. The board converts these values to the controller's
-  own sensor scale.
+The axes are the controller's own. With the controller level and face up, its L1/R1 edge pointing
+away from the player: **x** points to the right, **y** out of the face (up), **z** toward the player.
+
+- `gyro`: angular rate, 1/16 °/s per unit (±2047 °/s), positive by the right-hand rule about each
+  axis: `gyro[0]` (pitch) while the L1/R1 edge rises, `gyro[1]` (yaw) while the controller turns
+  counter-clockwise seen from above, `gyro[2]` (roll) while the right grip rises.
+- `accel`: acceleration including gravity, 1/4096 g per unit (±8 g). A controller at rest and level
+  reads about (0, +4096, 0).
+- Neutral (`imu_source` 0) means no rotation and an acceleration of (0, +1 g, 0).
+- The board converts these values to the attached controller's own sensor scale and calibration.
+- These are the directions a DualSense reports natively, so motion data taken from a DualSense needs
+  only scaling.
 
 ### 7.6 Neutral state
 
@@ -392,6 +400,9 @@ used for OPEN like any other.
   Share button is a natural touchpad click. Triggers: XInput 0 … 255 as is; SDL 0 … 32767 scaled to
   0 … 255.
 - **Keyboard.** Digital keys give full deflection (stick 0 or 255) and full trigger travel (255).
+- **Deadzones.** The board passes stick and trigger values on unchanged, and games apply their own
+  deadzones. A host that reads worn physical sticks (for example through SDL or WebHID) may filter
+  them or apply a deadzone before sending.
 - **Latency.** Log `now − state_host_time_us` from each STATUS, and `rx_to_usb_us`.
 - **Rumble.** Decode `output_report` from FEEDBACK, or use the haptic envelope.
 
@@ -399,7 +410,5 @@ used for OPEN like any other.
 
 ## 14. Open items before v1 is frozen
 
-- Motion units, axis directions and the neutral vector, verified on hardware.
-- How the board derives the L2/R2 button bits (threshold measured on a real controller).
 - Which audio channels feed `haptic_left` / `haptic_right`.
 - Test vectors (byte dumps with a known key) from the reference implementation.
