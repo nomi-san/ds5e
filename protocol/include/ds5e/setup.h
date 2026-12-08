@@ -17,7 +17,7 @@ extern "C" {
 /* ---- USB device (spec §2) --------------------------------------------------------------- */
 
 #define DS5E_SETUP_VID            0x1209u /* pid.codes */
-/* pid.codes' test PID until the project's own is assigned: not unique, for testing only. */
+/* pid.codes' test PID: not unique, so hosts also match the usage page and the product string. */
 #define DS5E_SETUP_PID            0x0001u
 #define DS5E_SETUP_USAGE_PAGE     0xFF5Eu
 #define DS5E_SETUP_USAGE          0x0001u

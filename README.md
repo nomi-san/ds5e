@@ -109,7 +109,7 @@ that drives the board. The board never gives a key back; setting it up again rep
 Windows needs no driver. On Linux, a udev rule gives your user access to boards in setup mode:
 
 ```
-SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ATTRS{product}=="ds5e setup", TAG+="uaccess"
 ```
 
 ## Agent

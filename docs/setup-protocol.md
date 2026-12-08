@@ -31,7 +31,7 @@ key: a host can only replace it, and can check which key the board holds through
 | Item | Value |
 |---|---|
 | Vendor ID | 0x1209 ([pid.codes](https://pid.codes)) |
-| Product ID | Requested from pid.codes. Until it is assigned, firmware uses **0x0001**, pid.codes' test PID, which is not unique and is meant for testing only |
+| Product ID | 0x0001, pid.codes' test PID. It is not unique: other devices under test use it too. pid.codes reserves it for in-house testing, so boards made and handed out in numbers would need a product ID of their own |
 | `bcdDevice` | Firmware version: major in the high byte, minor in the low byte |
 | Manufacturer string | `ds5e` |
 | Product string | `ds5e setup` |
@@ -39,8 +39,9 @@ key: a host can only replace it, and can check which key the board holds through
 | Configuration | One; bus powered, 100 mA |
 | Interface | HID (class 3, subclass 0, protocol 0) with one interrupt IN endpoint, 0x81, which never sends |
 
-A host finds boards in setup mode by vendor ID, usage page 0xFF5E and usage 0x0001 (and SHOULD
-check the product string). It tells boards apart by the serial number string.
+A host finds boards in setup mode by vendor ID 0x1209, usage page 0xFF5E, usage 0x0001 and the
+product string `ds5e setup`, and MUST NOT go by the product ID alone, which other devices share. It
+tells boards apart by the serial number string.
 
 ### 2.1 Report descriptor
 
@@ -209,10 +210,7 @@ UTF-8. The checks are the same in the SDK, so a host can run them before it writ
   `HidD_GetFeature` and `HidD_SetFeature`, with the report ID in the first byte of the buffer.
 - **Linux.** Use the board's hidraw node with the `HIDIOCGFEATURE` and `HIDIOCSFEATURE` ioctls. Give
   users access with a udev rule, for example in `/etc/udev/rules.d/70-ds5e.rules`:
-  `SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", TAG+="uaccess"`.
+  `SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ATTRS{product}=="ds5e setup", TAG+="uaccess"`.
+  The product string keeps the rule to ds5e boards among the devices that share the test PID.
 - **Browsers.** WebHID can set up a board too: request a device with filter
   `{vendorId: 0x1209, usagePage: 0xFF5E}` and use `sendFeatureReport` and `receiveFeatureReport`.
-
-## 7. Open items
-
-- The product ID from pid.codes.

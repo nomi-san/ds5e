@@ -13,7 +13,7 @@
 namespace ds5e {
 
 // Boards in setup mode on this computer's USB: vendor 0x1209, usage page 0xFF5E, usage 1 and the
-// product string "ds5e setup", with any product ID (the project's own replaces the test PID).
+// product string "ds5e setup", with any product ID (the test PID it uses is shared with others).
 std::vector<HidDeviceInfo> find_setup_boards();
 
 // A board that does not answer as the spec says, or refused what it was asked.
