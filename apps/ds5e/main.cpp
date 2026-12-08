@@ -5,6 +5,7 @@
 #include <ds5e/net.hpp>
 #include <ds5e/random.hpp>
 #include <ds5e/sdk.hpp>
+#include <ds5e/setup_client.hpp>
 #include <ds5e/virtual_board.hpp>
 
 #include <algorithm>
@@ -44,12 +45,22 @@ void usage()
         "      open a session, hold the input neutral, and show link, status and feedback\n"
         "  pattern BOARD (--key HEX | --dev) [--seconds N]\n"
         "      send test input: the left stick circles once a second, the face buttons cycle\n"
+        "  setup [list | show | write | erase | reboot] [--board ID]\n"
+        "      boards in setup mode on this computer's USB (a board starts in setup mode without\n"
+        "      its DualSense); --board picks one by its id when there are several\n"
+        "      show                   the board's setup\n"
+        "      write --address ADDR[/PREFIX] [--gateway ADDR] [--port N] [--label TEXT]\n"
+        "            (--new-key | --key HEX | --dev)\n"
+        "                             store a setup and check it; --new-key makes a key and\n"
+        "                             prints it once (default prefix /24, port 9555)\n"
+        "      erase                  forget the setup\n"
+        "      reboot [--bootloader]  restart, or restart into the bootloader\n"
         "\n"
         "  BOARD and ADDR are IPv4 addresses with an optional :port (default 9555).\n"
         "  HEX keys are 64 hex digits. --dev talks to a board in development mode (no key).\n"
         "  monitor and pattern take the board over from any other host.\n"
         "\n"
-        "planned: setup (keys and addresses over USB), agent (gamepad and keyboard), bootloader\n"
+        "The gamepad and keyboard agent is a program of its own: ds5e-agent.\n"
         "\n"
         "  --version    print the tool and protocol versions");
 }
@@ -402,6 +413,238 @@ int run_pattern(const Args& a)
     return 0;
 }
 
+// ---- USB setup mode ---------------------------------------------------------------------------
+
+std::string hex_bytes(const uint8_t* p, size_t n)
+{
+    static const char kDigits[] = "0123456789abcdef";
+    std::string out;
+    for (size_t i = 0; i < n; ++i) {
+        out += kDigits[p[i] >> 4];
+        out += kDigits[p[i] & 15];
+    }
+    return out;
+}
+
+std::string ipv4_text(const uint8_t a[4])
+{
+    char text[16];
+    std::snprintf(text, sizeof text, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
+    return text;
+}
+
+bool parse_ipv4(std::string_view text, uint8_t out[4])
+{
+    size_t at = 0;
+    for (int i = 0; i < 4; ++i) {
+        size_t end = at;
+        unsigned value = 0;
+        while (end < text.size() && end - at < 3 && text[end] >= '0' && text[end] <= '9') {
+            value = value * 10 + static_cast<unsigned>(text[end] - '0');
+            ++end;
+        }
+        if (end == at || value > 255) return false;
+        out[i] = static_cast<uint8_t>(value);
+        if (i < 3) {
+            if (end >= text.size() || text[end] != '.') return false;
+            ++end;
+        }
+        at = end;
+    }
+    return at == text.size();
+}
+
+int prefix_of(const uint8_t mask[4])
+{
+    int n = 0;
+    while (n < 32 && (mask[n / 8] >> (7 - n % 8) & 1)) ++n;
+    return n;
+}
+
+void print_setup(const ds5e_setup_info& info, const ds5e_setup_config& c)
+{
+    const unsigned long long id = info.board_id;
+    const uint32_t fw = info.firmware_version;
+    std::printf("board %016llx, firmware %u.%u.%u, MAC %02x:%02x:%02x:%02x:%02x:%02x\n", id,
+                static_cast<unsigned>(fw >> 16), static_cast<unsigned>(fw >> 8 & 0xFF), static_cast<unsigned>(fw & 0xFF),
+                info.mac[0], info.mac[1], info.mac[2], info.mac[3], info.mac[4], info.mac[5]);
+    const uint16_t port = c.port;
+    size_t label_length = 0;
+    while (label_length < DS5E_LABEL_SIZE && c.label[label_length]) ++label_length;
+    const uint8_t no_gateway[4] = {};
+    std::printf("  address %s/%d, gateway %s, port %u, label \"%.*s\"\n", ipv4_text(c.address).c_str(),
+                prefix_of(c.netmask), std::memcmp(c.gateway, no_gateway, 4) ? ipv4_text(c.gateway).c_str() : "none",
+                port ? static_cast<unsigned>(port) : DS5E_DEFAULT_PORT, static_cast<int>(label_length), c.label);
+    const uint8_t no_key[DS5E_SETUP_KEY_ID_SIZE] = {};
+    std::printf("  %s, %s\n", c.auth_mode == DS5E_AUTH_HMAC_SHA256 ? "HMAC-SHA256" : "development mode, no key checked",
+                std::memcmp(info.key_id, no_key, sizeof no_key) ? ("key id " + hex_bytes(info.key_id, sizeof info.key_id)).c_str()
+                                                                : "no key");
+    const uint32_t saves = info.saves;
+    std::printf("  %s%s; %lu writes to flash\n", info.flags & DS5E_SETUP_FLAG_SET_UP ? "set up" : "not set up",
+                info.flags & DS5E_SETUP_FLAG_UNSAVED ? ", unsaved changes" : "", static_cast<unsigned long>(saves));
+}
+
+std::string upper(std::string_view text)
+{
+    std::string out(text);
+    for (char& ch : out) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    }
+    return out;
+}
+
+// The one board in setup mode, or the one --board names (by its id or the start of it).
+std::optional<ds5e::HidDeviceInfo> pick_setup_board(const Args& a)
+{
+    const std::vector<ds5e::HidDeviceInfo> boards = ds5e::find_setup_boards();
+    const auto wanted = a.get("--board");
+    std::vector<ds5e::HidDeviceInfo> matches;
+    for (const ds5e::HidDeviceInfo& b : boards) {
+        if (!wanted || upper(b.serial).rfind(upper(*wanted), 0) == 0) matches.push_back(b);
+    }
+    if (matches.size() == 1) return matches[0];
+    if (boards.empty()) {
+        std::fprintf(stderr, "no board in setup mode on USB (a board starts in setup mode without its DualSense)\n");
+    } else if (matches.empty()) {
+        std::fprintf(stderr, "no board in setup mode has the id %.*s (ds5e setup list)\n", static_cast<int>(wanted->size()),
+                     wanted->data());
+    } else {
+        std::fprintf(stderr, "%zu boards in setup mode: name one with --board ID (ds5e setup list)\n", matches.size());
+    }
+    return std::nullopt;
+}
+
+int setup_list()
+{
+    const std::vector<ds5e::HidDeviceInfo> boards = ds5e::find_setup_boards();
+    if (boards.empty()) {
+        std::puts("no board in setup mode on USB (a board starts in setup mode without its DualSense)");
+        return 0;
+    }
+    for (const ds5e::HidDeviceInfo& b : boards) {
+        try {
+            ds5e::HidDevice device(b.path);
+            ds5e::SetupClient client(device);
+            const ds5e_setup_info info = client.info();
+            print_setup(info, client.config());
+        } catch (const std::exception& e) {
+            std::printf("%s: %s\n", b.serial.empty() ? b.path.c_str() : b.serial.c_str(), e.what());
+        }
+    }
+    return 0;
+}
+
+int setup_write(const Args& a, ds5e::SetupClient& client)
+{
+    ds5e::BoardSetup s;
+    const auto address = a.get("--address");
+    if (!address) {
+        std::fprintf(stderr, "write needs --address ADDR[/PREFIX]\n");
+        return 2;
+    }
+    std::string_view text = *address;
+    int prefix = 24;
+    if (const size_t slash = text.find('/'); slash != std::string_view::npos) {
+        prefix = std::atoi(std::string(text.substr(slash + 1)).c_str());
+        text = text.substr(0, slash);
+    }
+    if (!parse_ipv4(text, s.config.address) || prefix < 8 || prefix > 30) {
+        std::fprintf(stderr, "--address wants an IPv4 address with an optional prefix /8 .. /30\n");
+        return 2;
+    }
+    const uint32_t mask = 0xFFFFFFFFu << (32 - prefix);
+    for (int i = 0; i < 4; ++i) s.config.netmask[i] = static_cast<uint8_t>(mask >> (24 - 8 * i));
+    if (const auto g = a.get("--gateway")) {
+        if (!parse_ipv4(*g, s.config.gateway)) {
+            std::fprintf(stderr, "--gateway wants an IPv4 address\n");
+            return 2;
+        }
+    }
+    s.config.port = static_cast<uint16_t>(DS5E_DEFAULT_PORT);
+    if (const auto p = a.get("--port")) {
+        const long port = std::strtol(std::string(*p).c_str(), nullptr, 10);
+        if (port < 1 || port > 65535) {
+            std::fprintf(stderr, "--port wants 1 .. 65535\n");
+            return 2;
+        }
+        s.config.port = static_cast<uint16_t>(port);
+    }
+    if (const auto label = a.get("--label")) {
+        bool ascii = label->size() <= DS5E_LABEL_SIZE;
+        for (const char ch : *label) ascii = ascii && ch >= 0x20 && ch <= 0x7E;
+        if (!ascii) {
+            std::fprintf(stderr, "--label takes up to 16 printable ASCII characters here\n");
+            return 2;
+        }
+        std::memcpy(s.config.label, label->data(), label->size());
+    }
+    const bool new_key = a.has("--new-key");
+    const auto key_hex = a.get("--key");
+    const bool development = a.has("--dev");
+    if ((new_key ? 1 : 0) + (key_hex ? 1 : 0) + (development ? 1 : 0) != 1) {
+        std::fprintf(stderr, "write needs one of --new-key, --key HEX and --dev\n");
+        return 2;
+    }
+    if (development) {
+        s.config.auth_mode = DS5E_AUTH_NONE;
+    } else {
+        s.config.auth_mode = DS5E_AUTH_HMAC_SHA256;
+        s.has_key = true;
+        if (new_key) {
+            ds5e::random_bytes(s.key, sizeof s.key);
+        } else if (!ds5e::parse_key(*key_hex, s.key)) {
+            std::fprintf(stderr, "--key wants 64 hex digits\n");
+            return 2;
+        }
+    }
+
+    client.apply(s);
+    const ds5e_setup_info info = client.info();
+    print_setup(info, client.config());
+    if (new_key) {
+        std::printf("\nkey %s\nKeep it with the board's address: the board never gives it back.\n",
+                    hex_bytes(s.key, sizeof s.key).c_str());
+    }
+    const uint16_t port = s.config.port;
+    std::printf("\nNext: attach the board's DualSense, connect the board to the console, then for example\n"
+                "  ds5e monitor %s:%u %s\n",
+                ipv4_text(s.config.address).c_str(), static_cast<unsigned>(port), development ? "--dev" : "--key KEY");
+    return 0;
+}
+
+int run_setup(const Args& a)
+{
+    const std::string_view action = a.positional.empty() ? std::string_view("list") : a.positional[0];
+    if (action == "list") return setup_list();
+    if (action != "show" && action != "write" && action != "erase" && action != "reboot") {
+        std::fprintf(stderr, "setup: list, show, write, erase or reboot\n");
+        return 2;
+    }
+    const std::optional<ds5e::HidDeviceInfo> board = pick_setup_board(a);
+    if (!board) return 1;
+    ds5e::HidDevice device(board->path);
+    ds5e::SetupClient client(device);
+    if (action == "show") {
+        const ds5e_setup_info info = client.info();
+        print_setup(info, client.config());
+        return 0;
+    }
+    if (action == "write") return setup_write(a, client);
+    if (action == "erase") {
+        const uint8_t result = client.erase();
+        if (result != DS5E_SETUP_OK) {
+            std::fprintf(stderr, "erase: %s\n", ds5e::setup_result_name(result));
+            return 1;
+        }
+        std::puts("the board is not set up any more");
+        return 0;
+    }
+    const bool bootloader = a.has("--bootloader");
+    client.reboot(bootloader);
+    std::puts(bootloader ? "the board restarts into its bootloader" : "the board restarts");
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv)
@@ -419,7 +662,9 @@ int main(int argc, char** argv)
         return 0;
     }
     std::signal(SIGINT, on_signal);
-    const Args a = parse(argc, argv, 2, {"--target", "--time", "--bind", "--key", "--label", "--id", "--seconds"});
+    const Args a = parse(argc, argv, 2,
+                         {"--target", "--time", "--bind", "--key", "--label", "--id", "--seconds", "--board",
+                          "--address", "--gateway", "--port"});
     if (!a.error.empty()) {
         std::fprintf(stderr, "%s\n", a.error.c_str());
         return 2;
@@ -429,6 +674,7 @@ int main(int argc, char** argv)
         if (command == "sim") return run_sim(a);
         if (command == "monitor") return run_monitor(a);
         if (command == "pattern") return run_pattern(a);
+        if (command == "setup") return run_setup(a);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "ds5e %.*s: %s\n", static_cast<int>(command.size()), command.data(), e.what());
         return 1;
