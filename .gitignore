@@ -1,0 +1,7 @@
+.local/
+
+# Build output
+build/
+out/
+.pio/
+.vs/
