@@ -234,20 +234,20 @@ int run_sim(const Args& a)
     std::printf("virtual board %016llx on %s, %s; Ctrl+C to stop\n",
                 static_cast<unsigned long long>(o.identity.board_id), ds5e::to_string(board.local_endpoint()).c_str(),
                 o.development ? "development mode" : "HMAC");
-    // The input as the console reads it, printed at most ten times a second.
-    ds5e_state shown;
-    ds5e_state_set_neutral(&shown);
-    uint8_t shown_state = DS5E_INPUT_NEUTRAL;
+    // The input as the console reads it, printed at most ten times a second when what is printed
+    // changed (motion alone changes all the time).
+    auto shown_fields = [](const ds5e_state& s, uint8_t input_state) {
+        return std::vector<uint32_t>{s.buttons, s.lx, s.ly, s.rx, s.ry, s.l2, s.r2, s.hat, input_state};
+    };
+    std::vector<uint32_t> shown;
     while (!stop_requested) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const ds5e_state now = board.input();
         const uint8_t now_state = board.input_state();
-        if (now_state != shown_state
-            || std::memcmp(reinterpret_cast<const uint8_t*>(&now) + 4, reinterpret_cast<const uint8_t*>(&shown) + 4,
-                           sizeof now - 4) != 0) {
+        const std::vector<uint32_t> fields = shown_fields(now, now_state);
+        if (fields != shown) {
             print_input(now, now_state);
-            shown = now;
-            shown_state = now_state;
+            shown = fields;
         }
     }
     const ds5e::VirtualBoard::Stats s = board.stats();
