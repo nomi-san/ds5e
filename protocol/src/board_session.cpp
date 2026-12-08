@@ -323,18 +323,26 @@ void BoardSession::note_state_sent(uint32_t now_us)
 void BoardSession::set_health(const BoardHealth& health, uint32_t now_us)
 {
     const bool changed = health.usb_state != health_.usb_state || health.pad_state != health_.pad_state;
+    // Reset or unplugged by the console: a DualSense forgets what the console had set (spec §8.5).
+    const bool usb_reset = health.usb_state != health_.usb_state
+                           && (health.usb_state == DS5E_USB_DETACHED || health.usb_state == DS5E_USB_ATTACHED);
     health_ = health;
     if (changed) schedule_status(now_us);
+    if (usb_reset && !output_.empty()) {
+        output_.clear();
+        memset(feedback_.output_report, 0, sizeof feedback_.output_report);
+        feedback_.report_length = 0;
+        if (subscribe_ & DS5E_SUB_FEEDBACK_REPORT) schedule_feedback(now_us);
+    }
 }
 
 void BoardSession::set_output_report(const uint8_t* report, size_t length, uint32_t now_us)
 {
-    if (length > sizeof feedback_.output_report) length = sizeof feedback_.output_report;
     ++feedback_.output_count;
-    if (feedback_.report_length == length && memcmp(feedback_.output_report, report, length) == 0) return;
-    memset(feedback_.output_report, 0, sizeof feedback_.output_report);
-    memcpy(feedback_.output_report, report, length);
-    feedback_.report_length = static_cast<uint16_t>(length);
+    // FEEDBACK carries what the console has set, merged across its reports (spec §8.5).
+    if (!output_.merge(report, length)) return;
+    memcpy(feedback_.output_report, output_.bytes(), sizeof feedback_.output_report);
+    feedback_.report_length = static_cast<uint16_t>(sizeof feedback_.output_report);
     if (subscribe_ & DS5E_SUB_FEEDBACK_REPORT) schedule_feedback(now_us);
 }
 

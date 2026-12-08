@@ -300,13 +300,37 @@ informational until OPENED has been verified.
 | 0 | 4 | `output_count` | Output reports received from the console since boot |
 | 4 | 1 | `haptic_left` | 0 … 255, envelope of the left haptic channel (*provisional*) |
 | 5 | 1 | `haptic_right` | Same for the right |
-| 6 | 2 | `report_length` | Bytes used in `output_report` (48 for the USB output report, ID included) |
-| 8 | 48 | `output_report` | The console's latest output report as received, report ID first; unused bytes 0 |
+| 6 | 2 | `report_length` | 48 once the console has sent an output report; 0 before that, and after a USB reset |
+| 8 | 48 | `output_report` | What the console has set on the controller, as one DualSense USB output report, report ID 0x02 first; all 0 while `report_length` is 0 |
+
+The console's output reports set the lightbar color, the player LEDs, the mute LED, the rumble
+motors and the adaptive-trigger effects. Each report changes only the parts its valid flags name
+(bytes 1, 2 and 39, counting the report ID as byte 0; bit 0 is the least significant), and a
+DualSense keeps the rest. The board keeps them the same way, so that `output_report` holds
+everything the console has set, however many reports arrived between two FEEDBACKs and whenever
+the session began:
+
+- for each part in the table, the bytes and flag bits of the newest report that named the part;
+- every other byte and flag bit as in the newest report.
+
+| Part | Named by | Flag bits that go with it | Bytes |
+|---|---|---|---|
+| Motors | byte 1 bit 0, or byte 39 bit 2 | byte 1 bits 0–1, byte 39 bit 2 | 3 (right), 4 (left) |
+| Right trigger effect | byte 1 bit 2 | byte 1 bit 2 | 11 … 21 |
+| Left trigger effect | byte 1 bit 3 | byte 1 bit 3 | 22 … 32 |
+| Mute LED | byte 2 bit 0 | byte 2 bit 0 | 9 |
+| Power save control (microphone mute) | byte 2 bit 1 | byte 2 bit 1 | 10 |
+| Lightbar color | byte 2 bit 2 | byte 2 bit 2 | 45 … 47 |
+| Player LEDs | byte 2 bit 4 | byte 2 bit 4 | 44 |
+| Lightbar setup | byte 39 bit 1 | byte 39 bit 1 | 42 |
+
+When the console resets or detaches the USB device (`usb_state` becomes detached or attached), the
+board forgets all of it, as a DualSense does: `report_length` becomes 0, and a host SHOULD stop the
+rumble it plays for the console. Reports other than a whole USB output report (ID 0x02, 48 bytes)
+are counted and otherwise ignored.
 
 Sent when `output_report` or the haptic envelope changes (at most every 10 ms), and every second
-otherwise, for the parts the host subscribed to. The output report uses the DualSense USB output report
-format: lightbar color, player LEDs, mute LED, adaptive-trigger settings and rumble values. The SDK
-provides decoding helpers.
+otherwise, for the parts the host subscribed to. The SDK provides decoding helpers.
 
 ### 8.6 STATUS (board → host, body 36 bytes, tagged)
 
@@ -404,7 +428,9 @@ used for OPEN like any other.
   deadzones. A host that reads worn physical sticks (for example through SDL or WebHID) may filter
   them or apply a deadzone before sending.
 - **Latency.** Log `now − state_host_time_us` from each STATUS, and `rx_to_usb_us`.
-- **Rumble.** Decode `output_report` from FEEDBACK, or use the haptic envelope.
+- **Rumble and lights.** Decode `output_report` afresh from each FEEDBACK: it holds everything the
+  console has set (§8.5), so it is not merged into earlier ones. For rumble, the haptic envelope is
+  the alternative.
 
 ---
 

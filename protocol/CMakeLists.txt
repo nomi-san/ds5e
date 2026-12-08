@@ -5,6 +5,7 @@ add_library(ds5e_protocol STATIC
     src/discovery.cpp
     src/host_session.cpp
     src/nonce.cpp
+    src/output_state.cpp
     src/sha256.cpp
     src/wire.cpp)
 add_library(ds5e::protocol ALIAS ds5e_protocol)
@@ -29,6 +30,7 @@ if(BUILD_TESTING)
         tests/layout_test.cpp
         tests/layout_c_check.c
         tests/board_test.cpp
+        tests/output_state_test.cpp
         tests/host_test.cpp
         tests/session_test.cpp
         tests/discovery_test.cpp)

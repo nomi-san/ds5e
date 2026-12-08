@@ -524,6 +524,79 @@ TEST(session_feedback_follows_subscriptions)
     }
 }
 
+TEST(session_feedback_carries_what_the_console_has_set)
+{
+    Sim sim;
+    ds5e::BoardHealth health;
+    health.usb_state = DS5E_USB_CONFIGURED;
+    sim.board->set_health(health, sim.now);
+
+    // Set before the session opened: its first FEEDBACK has it.
+    uint8_t light[DS5E_OUTPUT_REPORT_SIZE] = {0x02};
+    light[2] = 0x04 | 0x10;  // lightbar, player LEDs
+    light[44] = 0x04;
+    light[45] = 0x11;
+    light[46] = 0x22;
+    light[47] = 0x33;
+    sim.board->set_output_report(light, sizeof light, sim.now);
+    sim.start_session();
+    const uint32_t t0 = sim.now;
+    CHECK_EQ(sim.count(DS5E_MSG_FEEDBACK), 1u);
+    ds5e_feedback f = sim.last(DS5E_MSG_FEEDBACK).body<ds5e_feedback>();
+    CHECK_EQ(f.report_length, DS5E_OUTPUT_REPORT_SIZE);
+    CHECK_BYTES(f.output_report, light, sizeof light);
+
+    // Two reports inside the 10 ms gap, each naming one part: the next FEEDBACK has all three parts.
+    uint8_t rumble[DS5E_OUTPUT_REPORT_SIZE] = {0x02};
+    rumble[1] = 0x01 | 0x02;  // compatible vibration, haptics select
+    rumble[3] = 0x40;
+    rumble[4] = 0xC0;
+    sim.board->set_output_report(rumble, sizeof rumble, sim.now);
+    sim.run_for(2 * kMs);
+    uint8_t trigger[DS5E_OUTPUT_REPORT_SIZE] = {0x02};
+    trigger[1] = 0x04;  // right trigger effect
+    trigger[11] = 0x21;
+    sim.board->set_output_report(trigger, sizeof trigger, sim.now);
+    sim.run_for(8 * kMs);
+    CHECK_EQ(sim.count(DS5E_MSG_FEEDBACK), 2u);
+    CHECK_EQ(sim.last(DS5E_MSG_FEEDBACK).at_us, t0 + 10 * kMs);
+    f = sim.last(DS5E_MSG_FEEDBACK).body<ds5e_feedback>();
+    CHECK_EQ(f.output_count, 3u);
+    CHECK_EQ(f.output_report[1], 0x07u);
+    CHECK_EQ(f.output_report[2], 0x14u);
+    CHECK(f.output_report[3] == 0x40 && f.output_report[4] == 0xC0 && f.output_report[11] == 0x21);
+    CHECK(f.output_report[44] == 0x04 && f.output_report[45] == 0x11 && f.output_report[47] == 0x33);
+
+    // Suspend and resume keep it.
+    health.usb_state = DS5E_USB_SUSPENDED;
+    sim.board->set_health(health, sim.now);
+    health.usb_state = DS5E_USB_CONFIGURED;
+    sim.board->set_health(health, sim.now);
+    sim.run_for(20 * kMs);
+    CHECK_EQ(sim.count(DS5E_MSG_FEEDBACK), 2u);
+
+    // A USB reset: the state is gone, and FEEDBACK says so at once.
+    health.usb_state = DS5E_USB_ATTACHED;
+    sim.board->set_health(health, sim.now);
+    sim.run_for(0);
+    CHECK_EQ(sim.count(DS5E_MSG_FEEDBACK), 3u);
+    f = sim.last(DS5E_MSG_FEEDBACK).body<ds5e_feedback>();
+    CHECK_EQ(f.report_length, 0u);
+    const uint8_t zeros[DS5E_OUTPUT_REPORT_SIZE] = {};
+    CHECK_BYTES(f.output_report, zeros, sizeof zeros);
+    CHECK_EQ(f.output_count, 3u);
+
+    // After it, only what the console sends anew.
+    health.usb_state = DS5E_USB_CONFIGURED;
+    sim.board->set_health(health, sim.now);
+    sim.run_for(20 * kMs);
+    sim.board->set_output_report(rumble, sizeof rumble, sim.now);
+    sim.run_for(0);
+    CHECK_EQ(sim.count(DS5E_MSG_FEEDBACK), 4u);
+    f = sim.last(DS5E_MSG_FEEDBACK).body<ds5e_feedback>();
+    CHECK_BYTES(f.output_report, rumble, sizeof rumble);
+}
+
 TEST(session_status_reports_latency_and_health)
 {
     Sim sim;

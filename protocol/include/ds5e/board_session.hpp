@@ -10,6 +10,7 @@
 #include <cstdint>
 
 #include "ds5e/nonce.hpp"
+#include "ds5e/output_state.hpp"
 #include "ds5e/protocol.h"
 #include "ds5e/types.hpp"
 #include "ds5e/wire.hpp"
@@ -44,8 +45,8 @@ public:
     // ---- Inputs. Every call carries the current time.
     void handle_datagram(const Endpoint& from, const uint8_t* data, size_t length, uint32_t now_us);
     void handle_timeout(uint32_t now_us);  // failsafe, STATUS and FEEDBACK
-    void set_health(const BoardHealth& health, uint32_t now_us);
-    void set_output_report(const uint8_t* report, size_t length, uint32_t now_us);  // from the console
+    void set_health(const BoardHealth& health, uint32_t now_us);  // a USB reset clears the output state
+    void set_output_report(const uint8_t* report, size_t length, uint32_t now_us);  // from the console, merged
     void set_haptics(uint8_t left, uint8_t right, uint32_t now_us);
     void note_state_sent(uint32_t now_us);  // an input report carrying input() went to the console
 
@@ -136,7 +137,8 @@ private:
 
     BoardHealth   health_;
     uint32_t      next_status_us_ = 0;
-    ds5e_feedback feedback_{};
+    OutputState   output_;
+    ds5e_feedback feedback_{};  // output_report and report_length: output_'s
     uint32_t      next_feedback_us_ = 0;
     uint32_t      feedback_ready_us_ = 0;  // a changed FEEDBACK waits until here (min gap)
 };
