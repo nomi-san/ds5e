@@ -5,7 +5,10 @@ add_library(ds5e_sdk
     src/discover.cpp
     src/host.cpp
     src/io_thread.cpp
+    src/keyboard.cpp
     src/net.cpp
+    src/output_report.cpp
+    src/pad.cpp
     src/random.cpp
     src/version.cpp
     src/virtual_board.cpp)
@@ -24,7 +27,8 @@ ds5e_strict_warnings(ds5e_sdk)
 if(BUILD_TESTING)
     add_executable(ds5e_sdk_tests
         tests/platform_test.cpp
-        tests/host_test.cpp)
+        tests/host_test.cpp
+        tests/input_test.cpp)
     target_link_libraries(ds5e_sdk_tests PRIVATE ds5e::sdk ds5e_test_main)
     ds5e_warnings(ds5e_sdk_tests)
     add_test(NAME ds5e_sdk COMMAND ds5e_sdk_tests)
