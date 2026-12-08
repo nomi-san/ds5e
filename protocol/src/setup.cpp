@@ -195,26 +195,37 @@ size_t SetupBoard::get_report(uint8_t id, uint8_t* out, size_t capacity) const
     return 0;  // KEY and COMMAND are write-only; anything else is unknown
 }
 
+bool SetupBoard::accepts(uint8_t id, size_t length) const
+{
+    if (action_ != Action::None) return false;
+    // Bytes past the report are ignored: some host stacks pad every feature report to the longest.
+    switch (id) {
+    case DS5E_SETUP_REPORT_CONFIG: return length >= 1 + sizeof(ds5e_setup_config);
+    case DS5E_SETUP_REPORT_KEY: return length >= 1 + DS5E_KEY_SIZE;
+    case DS5E_SETUP_REPORT_COMMAND: return length >= 1 + sizeof(ds5e_setup_command);
+    default: return false;
+    }
+}
+
 bool SetupBoard::set_report(uint8_t id, const uint8_t* data, size_t length)
 {
-    if (action_ != Action::None || length == 0 || data[0] != id) return false;
-    // Bytes past the report are ignored: some host stacks pad every feature report to the longest.
+    if (!accepts(id, length)) return false;
+    if (data[0] != id) {  // seen after the data stage, when a STALL may be too late: INFO says it
+        result_ = DS5E_SETUP_BAD_REQUEST;
+        return false;
+    }
     const uint8_t* body = data + 1;
-    const size_t size = length - 1;
     switch (id) {
     case DS5E_SETUP_REPORT_CONFIG:
-        if (size < sizeof(ds5e_setup_config)) return false;
         std::memcpy(&pending_.config, body, sizeof(ds5e_setup_config));
         result_ = DS5E_SETUP_OK;
         return true;
     case DS5E_SETUP_REPORT_KEY:
-        if (size < DS5E_KEY_SIZE) return false;
         pending_.has_key = !all_zero(body, DS5E_KEY_SIZE);
         std::memcpy(pending_.key, body, DS5E_KEY_SIZE);
         result_ = DS5E_SETUP_OK;
         return true;
     case DS5E_SETUP_REPORT_COMMAND: {
-        if (size < sizeof(ds5e_setup_command)) return false;
         ds5e_setup_command c;
         std::memcpy(&c, body, sizeof c);
         if (!all_zero(c.reserved, sizeof c.reserved)) {

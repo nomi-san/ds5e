@@ -57,7 +57,11 @@ public:
     // GET_REPORT of type Feature: puts the report ID and the report into out (1 + 48 bytes at most)
     // and returns the length, or 0 to STALL.
     size_t get_report(uint8_t id, uint8_t* out, size_t capacity) const;
-    // SET_REPORT of type Feature with its data stage, report ID first: false to STALL.
+    // SET_REPORT of type Feature, at its setup stage: whether a data stage of this length is taken
+    // for this report (false: STALL).
+    bool accepts(uint8_t id, size_t length) const;
+    // The data stage, report ID first: false if refused. One that does not start with the report ID
+    // also sets INFO's result to BAD_REQUEST, since a driver may have ended the request already.
     bool set_report(uint8_t id, const uint8_t* data, size_t length);
 
     // ---- Main loop. Call write_done() with the USB interrupt masked.

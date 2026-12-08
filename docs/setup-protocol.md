@@ -91,13 +91,13 @@ with a STALL:
 
 - a request for a report ID it does not have, or of another report type;
 - GET_REPORT for KEY or COMMAND;
-- SET_REPORT whose data stage is shorter than the report's size plus one, or does not start with the
-  report ID;
+- SET_REPORT whose `wLength` is shorter than the report's size plus one;
 - SET_REPORT while INFO says busy.
 
 The board accepts every other request. It ignores bytes past the report in a SET_REPORT data stage,
 because some host stacks pad every feature report to the length of the longest (48 bytes plus the
-ID). Whether a SET_REPORT or a command achieved what it asked is
+ID). A data stage that does not start with the report ID is ignored too, and sets INFO's `result` to
+BAD_REQUEST. Whether a SET_REPORT or a command achieved what it asked is
 in INFO's `result` (§3.5).
 
 Multi-byte numbers are little-endian. IPv4 addresses are four bytes in network order:

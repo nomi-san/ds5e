@@ -350,15 +350,27 @@ TEST(setup_board_stalls_and_bad_requests)
     CHECK_EQ(board.get_report(9, buf, sizeof buf), 0u);
     CHECK_EQ(board.get_report(DS5E_SETUP_REPORT_INFO, buf, sizeof(ds5e_setup_info)), 0u);  // too small
 
+    // At the setup stage: the report, its length, busy.
+    CHECK(!board.accepts(DS5E_SETUP_REPORT_INFO, 1 + sizeof(ds5e_setup_info)));  // read-only
+    CHECK(!board.accepts(DS5E_SETUP_REPORT_CONFIG, sizeof(ds5e_setup_config)));  // one byte short
+    CHECK(board.accepts(DS5E_SETUP_REPORT_CONFIG, 1 + sizeof(ds5e_setup_config)));
+    CHECK(board.accepts(DS5E_SETUP_REPORT_CONFIG, 1 + DS5E_SETUP_INFO_SIZE));  // padded
+    CHECK(board.accepts(DS5E_SETUP_REPORT_KEY, 1 + DS5E_KEY_SIZE));
+    CHECK(board.accepts(DS5E_SETUP_REPORT_COMMAND, 1 + sizeof(ds5e_setup_command)));
+    CHECK(!board.accepts(9, 5));
+    CHECK(!board.accepts(DS5E_SETUP_REPORT_CONFIG, 0));
     buf[0] = DS5E_SETUP_REPORT_INFO;
-    CHECK(!board.set_report(DS5E_SETUP_REPORT_INFO, buf, 1 + sizeof(ds5e_setup_info)));  // read-only
+    CHECK(!board.set_report(DS5E_SETUP_REPORT_INFO, buf, 1 + sizeof(ds5e_setup_info)));
     buf[0] = DS5E_SETUP_REPORT_CONFIG;
-    CHECK(!board.set_report(DS5E_SETUP_REPORT_CONFIG, buf, sizeof(ds5e_setup_config)));  // one byte short
+    CHECK(!board.set_report(DS5E_SETUP_REPORT_CONFIG, buf, sizeof(ds5e_setup_config)));
+    CHECK_EQ(read_info(board).result, DS5E_SETUP_OK);  // refused at the setup stage: no result
+
+    // At the data stage: another report ID first is ignored, and INFO says so.
     buf[0] = DS5E_SETUP_REPORT_KEY;
-    CHECK(!board.set_report(DS5E_SETUP_REPORT_CONFIG, buf, 1 + sizeof(ds5e_setup_config)));  // another ID first
-    buf[0] = 9;
-    CHECK(!board.set_report(9, buf, 5));
-    CHECK(!board.set_report(DS5E_SETUP_REPORT_CONFIG, buf, 0));
+    CHECK(!board.set_report(DS5E_SETUP_REPORT_CONFIG, buf, 1 + sizeof(ds5e_setup_config)));
+    CHECK_EQ(read_info(board).result, DS5E_SETUP_BAD_REQUEST);
+    const ds5e_setup_config untouched = read_config(board);
+    CHECK_BYTES(&untouched, kZeros, sizeof untouched);
 
     // Padded to the longest feature report, as Windows sends it: the padding is ignored.
     uint8_t padded[1 + DS5E_SETUP_INFO_SIZE] = {};
