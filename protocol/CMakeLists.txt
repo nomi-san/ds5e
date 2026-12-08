@@ -2,6 +2,7 @@
 
 add_library(ds5e_protocol STATIC
     src/board_session.cpp
+    src/discovery.cpp
     src/host_session.cpp
     src/nonce.cpp
     src/sha256.cpp
@@ -14,8 +15,13 @@ target_compile_features(ds5e_protocol PUBLIC cxx_std_17)
 ds5e_strict_warnings(ds5e_protocol)
 
 if(BUILD_TESTING)
+    # The test harness (test.hpp), shared with the SDK's tests.
+    add_library(ds5e_test_main STATIC tests/test_main.cpp)
+    target_include_directories(ds5e_test_main PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    set_target_properties(ds5e_test_main PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+    ds5e_warnings(ds5e_test_main)
+
     add_executable(ds5e_protocol_tests
-        tests/test_main.cpp
         tests/sim.cpp
         tests/sha256_test.cpp
         tests/nonce_test.cpp
@@ -24,8 +30,9 @@ if(BUILD_TESTING)
         tests/layout_c_check.c
         tests/board_test.cpp
         tests/host_test.cpp
-        tests/session_test.cpp)
-    target_link_libraries(ds5e_protocol_tests PRIVATE ds5e::protocol)
+        tests/session_test.cpp
+        tests/discovery_test.cpp)
+    target_link_libraries(ds5e_protocol_tests PRIVATE ds5e::protocol ds5e_test_main)
     set_target_properties(ds5e_protocol_tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
     ds5e_warnings(ds5e_protocol_tests)
     add_test(NAME ds5e_protocol COMMAND ds5e_protocol_tests)
