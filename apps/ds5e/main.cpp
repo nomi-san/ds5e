@@ -37,8 +37,9 @@ void usage()
         "  discover [--target ADDR] [--time MS]\n"
         "      list the boards that answer HELLO (default target 255.255.255.255:9555;\n"
         "      a subnet's broadcast address, or one board's, reaches further on Windows)\n"
-        "  sim [--bind ADDR] (--key HEX | --dev) [--label TEXT] [--id HEX]\n"
-        "      run a virtual board until Ctrl+C (default bind 0.0.0.0:9555)\n"
+        "  sim [--bind ADDR] (--key HEX | --dev) [--label TEXT] [--id HEX] [--demo-feedback]\n"
+        "      run a virtual board until Ctrl+C (default bind 0.0.0.0:9555); --demo-feedback plays\n"
+        "      the console's side: every 2 s the motors pulse and the lightbar and player LEDs change\n"
         "  monitor BOARD (--key HEX | --dev) [--seconds N]\n"
         "      open a session, hold the input neutral, and show link, status and feedback\n"
         "  pattern BOARD (--key HEX | --dev) [--seconds N]\n"
@@ -240,7 +241,10 @@ int run_sim(const Args& a)
         return std::vector<uint32_t>{s.buttons, s.lx, s.ly, s.rx, s.ry, s.l2, s.r2, s.hat, input_state};
     };
     std::vector<uint32_t> shown;
-    while (!stop_requested) {
+    const bool demo = a.has("--demo-feedback");
+    static constexpr uint8_t kColours[][3] = {{0xFF, 0x00, 0x00}, {0x00, 0xFF, 0x00}, {0x00, 0x40, 0xFF}};
+    static constexpr uint8_t kPlayers[] = {0x04, 0x0A, 0x15, 0x1B};  // players 1 .. 4 on the five LEDs
+    for (uint32_t tick = 0; !stop_requested; ++tick) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const ds5e_state now = board.input();
         const uint8_t now_state = board.input_state();
@@ -248,6 +252,23 @@ int run_sim(const Args& a)
         if (fields != shown) {
             print_input(now, now_state);
             shown = fields;
+        }
+        if (demo && (tick % 20 == 0 || tick % 20 == 4)) {
+            // A USB output report as the console sends it: motors on for 400 ms, then off.
+            uint8_t report[DS5E_OUTPUT_REPORT_SIZE] = {0x02};
+            const bool pulse = tick % 20 == 0;
+            report[1] = 0x01 | 0x02;  // compatible vibration, haptics select
+            report[3] = pulse ? 0x40 : 0;  // right motor
+            report[4] = pulse ? 0xC0 : 0;  // left motor
+            if (pulse) {
+                const uint8_t* c = kColours[(tick / 20) % 3];
+                report[2] = 0x04 | 0x10;  // lightbar, player LEDs
+                report[44] = kPlayers[(tick / 20) % 4];
+                report[45] = c[0];
+                report[46] = c[1];
+                report[47] = c[2];
+            }
+            board.set_output_report(report, sizeof report);
         }
     }
     const ds5e::VirtualBoard::Stats s = board.stats();
