@@ -244,7 +244,11 @@ DS5E_STATIC_ASSERT(offsetof(ds5e_status, ctl_failed) == 32, "STATUS.ctl_failed a
 /* The neutral controller state (spec §7.6). host_time_us is left at 0. */
 static inline void ds5e_state_set_neutral(ds5e_state *s)
 {
+#ifdef __cplusplus
+    ds5e_state n = {};
+#else
     ds5e_state n = {0};
+#endif
     n.lx = n.ly = n.rx = n.ry = DS5E_STICK_CENTER;
     n.hat = DS5E_HAT_RELEASED;
     *s = n;

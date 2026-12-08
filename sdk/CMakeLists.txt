@@ -6,14 +6,4 @@ target_compile_definitions(ds5e_sdk PRIVATE
     DS5E_SDK_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
     DS5E_SDK_VERSION_MINOR=${PROJECT_VERSION_MINOR}
     DS5E_SDK_VERSION_PATCH=${PROJECT_VERSION_PATCH})
-if(MSVC)
-    target_compile_options(ds5e_sdk PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(ds5e_sdk PRIVATE -Wall -Wextra -Wpedantic)
-endif()
-
-if(BUILD_TESTING)
-    add_executable(ds5e_protocol_test tests/protocol_test.cpp tests/protocol_c_check.c)
-    target_link_libraries(ds5e_protocol_test PRIVATE ds5e::protocol)
-    add_test(NAME protocol_layout COMMAND ds5e_protocol_test)
-endif()
+ds5e_warnings(ds5e_sdk)

@@ -1,0 +1,13 @@
+{
+  "name": "ds5e-protocol",
+  "version": "0.1.0",
+  "description": "ds5e input protocol: wire codec, HMAC-SHA256 and sans-IO host and board sessions",
+  "keywords": ["dualsense", "udp", "protocol", "sans-io"],
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "include"
+  }
+}

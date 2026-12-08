@@ -45,7 +45,7 @@ Per controller:
 | Path | Content |
 |---|---|
 | [`docs/input-protocol.md`](docs/input-protocol.md) | UDP protocol between hosts and boards (draft v1) |
-| [`protocol/`](protocol/) | Wire definitions shared by the firmware and the SDK (C header) |
+| [`protocol/`](protocol/) | Protocol core shared by the firmware and the SDK: wire definitions (C header), codec, HMAC-SHA256 and sans-IO host and board sessions, with tests |
 | [`firmware/`](firmware/) | Teensy 4.1 firmware (PlatformIO, Teensyduino core) |
 | [`sdk/`](sdk/) | C++ host library |
 | [`apps/ds5e/`](apps/ds5e/) | Command-line tool |

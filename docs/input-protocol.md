@@ -411,4 +411,6 @@ used for OPEN like any other.
 ## 14. Open items before v1 is frozen
 
 - Which audio channels feed `haptic_left` / `haptic_right`.
-- Test vectors (byte dumps with a known key) from the reference implementation.
+- Test vectors (byte dumps with a known key). `protocol/tests/vectors.py` builds them independently of
+  the C++ code and `protocol/tests/wire_test.cpp` checks the codec against them; they move into this
+  document when v1 is frozen.

@@ -1,4 +1,4 @@
-# ds5e host side: protocol definitions, SDK and command-line tool. MIT License.
+# ds5e host side: protocol core, SDK and command-line tool. MIT License.
 cmake_minimum_required(VERSION 3.25)
 project(ds5e
     VERSION 0.1.0
@@ -11,12 +11,32 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(DS5E_WERROR "Treat compiler warnings as errors" OFF)
+
 include(CTest)
 
-# Wire definitions, shared with the firmware.
-add_library(ds5e_protocol INTERFACE)
-add_library(ds5e::protocol ALIAS ds5e_protocol)
-target_include_directories(ds5e_protocol INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/protocol/include")
+# Warning sets: ds5e_warnings for all code, ds5e_strict_warnings adds conversion checks.
+function(ds5e_warnings target)
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(${target} PRIVATE /W4 $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
+        if(DS5E_WERROR)
+            target_compile_options(${target} PRIVATE /WX)
+        endif()
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
+        if(DS5E_WERROR)
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
+    endif()
+endfunction()
 
+function(ds5e_strict_warnings target)
+    ds5e_warnings(${target})
+    if(NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(${target} PRIVATE -Wconversion -Wsign-conversion -Wcast-align -Wold-style-cast)
+    endif()
+endfunction()
+
+add_subdirectory(protocol)
 add_subdirectory(sdk)
 add_subdirectory(apps/ds5e)
