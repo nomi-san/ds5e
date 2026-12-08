@@ -8,8 +8,9 @@ capture device. A genuine DualSense of your own stays attached to the board's US
 everything the console asks of a controller; the board supplies only the input: sticks, buttons,
 triggers, touch and motion.
 
-> **Status: early development.** The design, the protocol draft and the build skeleton are in place.
-> The firmware does not work yet; see the [roadmap](#roadmap).
+> **Status: early development.** The protocol core and the host SDK work and are tested against a
+> virtual board; the firmware enumerates as a DualSense but takes no network input yet. See the
+> [roadmap](#roadmap).
 
 ## How it works
 
@@ -47,8 +48,8 @@ Per controller:
 | [`docs/input-protocol.md`](docs/input-protocol.md) | UDP protocol between hosts and boards (draft v1) |
 | [`protocol/`](protocol/) | Protocol core shared by the firmware and the SDK: wire definitions (C header), codec, HMAC-SHA256 and sans-IO host and board sessions, with tests |
 | [`firmware/`](firmware/) | Teensy 4.1 firmware (PlatformIO, Teensyduino core) |
-| [`sdk/`](sdk/) | C++ host library |
-| [`apps/ds5e/`](apps/ds5e/) | Command-line tool |
+| [`sdk/`](sdk/) | C++ host library: sessions with any number of boards over UDP, discovery, and a virtual board for working without the hardware |
+| [`apps/ds5e/`](apps/ds5e/) | Command-line tool: `discover`, `sim`, `monitor`, `pattern` |
 
 ## Building
 
@@ -58,12 +59,26 @@ Firmware ([PlatformIO Core](https://platformio.org/install/cli)):
 pio run -d firmware
 ```
 
-SDK and command-line tool (CMake 3.25+ and a C++20 compiler; Windows first, kept portable):
+SDK and command-line tool (CMake 3.25+ and a C++20 compiler: MSVC or Clang on Windows, GCC or
+Clang on Linux):
 
 ```sh
 cmake -S . -B build
 cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
+```
+
+Without a board, a virtual one stands in. In one terminal:
+
+```sh
+ds5e sim --bind 127.0.0.1:9555 --dev
+```
+
+and in another, a test pattern for it, or a view of its status:
+
+```sh
+ds5e pattern 127.0.0.1 --dev
+ds5e monitor 127.0.0.1 --dev
 ```
 
 ## Roadmap
