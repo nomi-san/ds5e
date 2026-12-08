@@ -9,8 +9,8 @@ everything the console asks of a controller; the board supplies only the input: 
 triggers, touch and motion.
 
 > **Status: early development.** The protocol core, the host SDK and a reference agent work and are
-> tested against a virtual board; the firmware enumerates as a DualSense but takes no network input
-> yet. See the [roadmap](#roadmap).
+> tested against a virtual board. The firmware has its USB setup mode and enumerates as a DualSense,
+> but takes no network input yet. See the [roadmap](#roadmap).
 
 ## How it works
 
@@ -48,7 +48,7 @@ Per controller:
 | [`protocol/`](protocol/) | Protocol core shared by the firmware and the SDK: wire definitions (C header), codec, HMAC-SHA256 and sans-IO host and board sessions, with tests |
 | [`firmware/`](firmware/) | Teensy 4.1 firmware (PlatformIO, Teensyduino core) |
 | [`sdk/`](sdk/) | C++ host library: sessions with any number of boards over UDP, discovery, and a virtual board for working without the hardware |
-| [`apps/ds5e/`](apps/ds5e/) | Command-line tool: `discover`, `sim`, `monitor`, `pattern` |
+| [`apps/ds5e/`](apps/ds5e/) | Command-line tool: `discover`, `setup`, `sim`, `monitor`, `pattern` |
 | [`apps/agent/`](apps/agent/) | Reference agent (SDL3): a gamepad and the keyboard drive a board, and the console's rumble, lightbar and player LEDs come back to the pad |
 
 ## Building
@@ -90,6 +90,26 @@ and in another, a test pattern for it, or a view of its status:
 ```sh
 ds5e pattern 127.0.0.1 --dev
 ds5e monitor 127.0.0.1 --dev
+```
+
+## Setting up a board
+
+A board starts in setup mode when no DualSense is attached to it. Connect its USB port, the one that
+goes to the console, to the computer, then give it an address and a key:
+
+```sh
+ds5e setup list
+ds5e setup write --address 192.168.1.50/24 --label "living room" --new-key
+```
+
+`--new-key` makes a random key and prints it once: keep it with the board's address for the host
+that drives the board. The board never gives a key back; setting it up again replaces it.
+`ds5e setup show`, `erase` and `reboot [--bootloader]` do the rest
+([`docs/setup-protocol.md`](docs/setup-protocol.md)).
+Windows needs no driver. On Linux, a udev rule gives your user access to boards in setup mode:
+
+```
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", TAG+="uaccess"
 ```
 
 ## Agent
