@@ -38,6 +38,10 @@ void fail_bytes(const char* file, int line, const char* a, const char* b, const 
                 size_t length);
 bool same_bytes(const void* a, const void* b, size_t length);
 
+// True on a CI runner (the CI environment variable is set). A shared runner delays a thread by
+// tens of milliseconds now and then, so timing bounds loosen there; structural checks do not.
+bool on_ci();
+
 }  // namespace test
 
 #define TEST_CONCAT_(a, b) a##b

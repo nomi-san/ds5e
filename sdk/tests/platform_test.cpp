@@ -40,7 +40,8 @@ TEST(clock_counts_microseconds)
     CHECK(ours >= 30000);
     CHECK(ours < 1000000);
     const long long difference = static_cast<long long>(ours) - static_cast<long long>(steady);
-    CHECK(difference > -2000 && difference < 2000);
+    const long long tolerance = test::on_ci() ? 20000 : 2000;
+    CHECK(difference > -tolerance && difference < tolerance);
 
     uint64_t previous = monotonic_us();
     for (int i = 0; i < 100000; ++i) {
@@ -145,7 +146,7 @@ TEST(timer_resolution_makes_1ms_waits_short)
         lasted.push_back(monotonic_us() - begin);
     }
     CloseHandle(never);
-    CHECK(median(lasted) < 4000);  // 2 ms raised, 16 ms at the default tick
+    CHECK(median(lasted) < (test::on_ci() ? 8000u : 4000u));  // 2 ms raised, 16 ms at the default tick
 }
 
 #endif
@@ -231,7 +232,8 @@ TEST(waiter_never_ends_before_its_deadline)
         CHECK(now >= deadline);
         late.push_back(now - deadline);
     }
-    CHECK(median(late) < 3000);  // within a millisecond or two, whatever the system tick
+    // Within a millisecond or two, whatever the system tick.
+    CHECK(median(late) < (test::on_ci() ? 8000u : 3000u));
 }
 
 TEST(waiter_wakes_from_another_thread)

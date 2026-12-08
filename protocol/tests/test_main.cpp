@@ -1,5 +1,6 @@
 // Runs the registered tests: all of them, or those whose name contains argv[1]. MIT License.
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "test.hpp"
@@ -49,6 +50,19 @@ void fail_eq(const char* file, int line, const char* a, const char* b, Number va
 }
 
 bool same_bytes(const void* a, const void* b, size_t length) { return std::memcmp(a, b, length) == 0; }
+
+bool on_ci()
+{
+#ifdef _MSC_VER
+    char* value = nullptr;
+    size_t size = 0;
+    const bool set = _dupenv_s(&value, &size, "CI") == 0 && value != nullptr;
+    std::free(value);
+    return set;
+#else
+    return std::getenv("CI") != nullptr;
+#endif
+}
 
 void fail_bytes(const char* file, int line, const char* a, const char* b, const void* va, const void* vb,
                 size_t length)

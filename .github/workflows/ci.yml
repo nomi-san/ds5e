@@ -1,0 +1,123 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The host side as it ships: Windows first. Timing bounds loosen on a runner (CI is set), the
+  # structural checks do not.
+  windows:
+    name: Windows, ${{ matrix.compiler }} ${{ matrix.config }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { compiler: msvc, config: Debug }
+          - { compiler: msvc, config: Release }
+          - { compiler: clang, config: Debug }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure (MSVC)
+        if: matrix.compiler == 'msvc'
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DDS5E_WERROR=ON
+
+      - name: Configure (Clang)
+        if: matrix.compiler == 'clang'
+        run: cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DDS5E_WERROR=ON
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }}
+
+      - name: Test
+        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+
+  # The same code on Linux, with the sanitizers: memory and undefined behaviour, and data races
+  # between the SDK's I/O threads and its callers.
+  linux:
+    name: Linux, ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, cc: gcc, cxx: g++, type: Debug, flags: "" }
+          - { name: clang, cc: clang, cxx: clang++, type: Debug, flags: "" }
+          - name: asan-ubsan
+            cc: gcc
+            cxx: g++
+            type: RelWithDebInfo
+            flags: -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
+          - { name: tsan, cc: clang, cxx: clang++, type: RelWithDebInfo, flags: -fsanitize=thread }
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      # Recent kernels randomise mappings more widely than the sanitizers' runtimes expect.
+      - name: Address space for the sanitizers
+        if: matrix.flags != ''
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DDS5E_WERROR=ON
+          "-DCMAKE_C_FLAGS=${{ matrix.flags }}" "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
+          "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.flags }}"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  # The Teensy 4.1 firmware with the protocol library. The descriptor capture is local to the
+  # bench and absent here, so the USB mirror is built without its descriptors.
+  firmware:
+    name: Firmware, Teensy 4.1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v6
+        with:
+          path: ~/.platformio
+          key: ${{ runner.os }}-platformio-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: Install PlatformIO
+        run: python3 -m venv ~/pio-venv && ~/pio-venv/bin/pip install --quiet platformio
+
+      - name: Build
+        run: ~/pio-venv/bin/pio run -d firmware
+
+  # The wire vectors in the C++ tests are the bytes protocol/tests/vectors.py builds with Python's
+  # own struct and hmac: every line it prints must be in the tests.
+  vectors:
+    name: Wire vectors
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compare
+        run: |
+          python3 protocol/tests/vectors.py > vectors.txt
+          test "$(grep -c '^    0x' vectors.txt)" -gt 0
+          grep '^    0x' vectors.txt | while IFS= read -r line; do
+            grep -qF -- "$line" protocol/tests/wire_test.cpp || { echo "not in wire_test.cpp: $line"; exit 1; }
+          done
+          sed -n 's/^\/\/ nonce(SEED, [0-9]*) = //p' vectors.txt | while IFS= read -r value; do
+            grep -qF -- "${value}ull" protocol/tests/nonce_test.cpp || { echo "not in nonce_test.cpp: $value"; exit 1; }
+          done
