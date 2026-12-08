@@ -1,7 +1,8 @@
-// protocol.h against the byte layout in docs/input-protocol.md, in C and C++. MIT License.
+// protocol.h and setup.h against the byte layouts in docs/, in C and C++. MIT License.
 #include <cstring>
 
 #include "ds5e/protocol.h"
+#include "ds5e/setup.h"
 #include "test.hpp"
 
 extern "C" {
@@ -11,6 +12,9 @@ size_t ds5e_c_sizeof_status(void);
 size_t ds5e_c_sizeof_feedback(void);
 size_t ds5e_c_sizeof_challenge(void);
 size_t ds5e_c_sizeof_open(void);
+size_t ds5e_c_sizeof_setup_info(void);
+size_t ds5e_c_sizeof_setup_config(void);
+size_t ds5e_c_sizeof_setup_command(void);
 }
 
 TEST(layout_c_and_cpp_agree)
@@ -21,6 +25,9 @@ TEST(layout_c_and_cpp_agree)
     CHECK_EQ(ds5e_c_sizeof_feedback(), sizeof(ds5e_feedback));
     CHECK_EQ(ds5e_c_sizeof_challenge(), sizeof(ds5e_challenge));
     CHECK_EQ(ds5e_c_sizeof_open(), sizeof(ds5e_open));
+    CHECK_EQ(ds5e_c_sizeof_setup_info(), sizeof(ds5e_setup_info));
+    CHECK_EQ(ds5e_c_sizeof_setup_config(), sizeof(ds5e_setup_config));
+    CHECK_EQ(ds5e_c_sizeof_setup_command(), sizeof(ds5e_setup_command));
 }
 
 TEST(layout_state_datagram_bytes)

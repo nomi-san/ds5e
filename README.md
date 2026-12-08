@@ -44,6 +44,7 @@ Per controller:
 | Path | Content |
 |---|---|
 | [`docs/input-protocol.md`](docs/input-protocol.md) | UDP protocol between hosts and boards (draft v1) |
+| [`docs/setup-protocol.md`](docs/setup-protocol.md) | USB setup mode: how a board gets its address, port, key and label (draft v1) |
 | [`protocol/`](protocol/) | Protocol core shared by the firmware and the SDK: wire definitions (C header), codec, HMAC-SHA256 and sans-IO host and board sessions, with tests |
 | [`firmware/`](firmware/) | Teensy 4.1 firmware (PlatformIO, Teensyduino core) |
 | [`sdk/`](sdk/) | C++ host library: sessions with any number of boards over UDP, discovery, and a virtual board for working without the hardware |

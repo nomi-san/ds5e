@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Second implementation of the ds5e wire format, for the vectors in wire_test.cpp. MIT License.
+"""Second implementation of the ds5e wire formats, for the vectors in the C++ tests. MIT License.
 
-Builds datagrams (docs/input-protocol.md, sections 3 to 8) and derived nonces (nonce.hpp) with only
-struct and hmac, so the C++ code is checked against code that shares nothing with it.
+Builds datagrams (docs/input-protocol.md, sections 3 to 8), derived nonces (nonce.hpp), and the
+setup protocol's CONFIG report and key id (docs/setup-protocol.md, section 3) with only struct and
+hmac, so the C++ code is checked against code that shares nothing with it.
 
     python protocol/tests/vectors.py
 """
@@ -21,6 +22,10 @@ def datagram(msg_type, session_id, seq, body, tagged, key=KEY):
     head = HEADER.pack(b"DS5E", 1, msg_type, length, session_id, seq)
     tag = hmac.new(key, head + body, hashlib.sha256).digest()[:TAG_SIZE] if tagged else bytes(TAG_SIZE)
     return head + body + tag
+
+
+def setup_key_id(key):
+    return hmac.new(key, b"ds5e key id", hashlib.sha256).digest()[:8]
 
 
 def nonce(seed, counter):
@@ -50,6 +55,10 @@ VECTORS = {
                        struct.pack("<QQIHH", 0x0123456789ABCDEF, 0xFEDCBA9876543210, 7, 100, 50), tagged=True),
     "state": datagram(0x03, 0x11223344, 7, STATE, tagged=True),
     "resync": datagram(0x85, 0xDEADBEEF, 0, b"", tagged=False),
+    # SET_REPORT data stage: report ID 2, HMAC mode, port 9555, 192.168.1.50/24 via 192.168.1.1.
+    "setup_config": bytes([2]) + struct.pack("<BBH4s4s4s16s", 1, 0, 9555, bytes([192, 168, 1, 50]),
+                                             bytes([255, 255, 255, 0]), bytes([192, 168, 1, 1]), b"living room"),
+    "setup_key_id": setup_key_id(KEY),
 }
 
 

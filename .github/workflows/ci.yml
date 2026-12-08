@@ -137,7 +137,7 @@ jobs:
         run: ~/pio-venv/bin/pio run -d firmware
 
   # The wire vectors in the C++ tests are the bytes protocol/tests/vectors.py builds with Python's
-  # own struct and hmac: every line it prints must be in the tests.
+  # own struct and hmac: every line it prints must be in the tests (input and setup protocol).
   vectors:
     name: Wire vectors
     runs-on: ubuntu-latest
@@ -149,7 +149,8 @@ jobs:
           python3 protocol/tests/vectors.py > vectors.txt
           test "$(grep -c '^    0x' vectors.txt)" -gt 0
           grep '^    0x' vectors.txt | while IFS= read -r line; do
-            grep -qF -- "$line" protocol/tests/wire_test.cpp || { echo "not in wire_test.cpp: $line"; exit 1; }
+            grep -qF -- "$line" protocol/tests/wire_test.cpp protocol/tests/setup_test.cpp \
+              || { echo "not in wire_test.cpp or setup_test.cpp: $line"; exit 1; }
           done
           sed -n 's/^\/\/ nonce(SEED, [0-9]*) = //p' vectors.txt | while IFS= read -r value; do
             grep -qF -- "${value}ull" protocol/tests/nonce_test.cpp || { echo "not in nonce_test.cpp: $value"; exit 1; }
