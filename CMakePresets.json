@@ -1,0 +1,52 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+    "configurePresets": [
+        {
+            "name": "windows",
+            "displayName": "Windows, the newest Visual Studio, SDL3 from vcpkg (VCPKG_ROOT)",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "architecture": { "value": "x64", "strategy": "set" },
+            "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+            "cacheVariables": {
+                "VCPKG_TARGET_TRIPLET": "x64-windows-static",
+                "DS5E_WERROR": "ON"
+            },
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+        },
+        {
+            "name": "windows-clang",
+            "displayName": "Windows, Clang with Ninja, SDL3 from vcpkg (VCPKG_ROOT)",
+            "inherits": "windows",
+            "generator": "Ninja",
+            "architecture": { "value": "x64", "strategy": "external" },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_C_COMPILER": "clang",
+                "CMAKE_CXX_COMPILER": "clang++"
+            }
+        },
+        {
+            "name": "linux",
+            "displayName": "Linux, the system's SDL3 (libsdl3-dev)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "DS5E_WERROR": "ON"
+            },
+            "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+        }
+    ],
+    "buildPresets": [
+        { "name": "windows", "configurePreset": "windows", "configuration": "Debug" },
+        { "name": "windows-release", "configurePreset": "windows", "configuration": "Release" },
+        { "name": "windows-clang", "configurePreset": "windows-clang" },
+        { "name": "linux", "configurePreset": "linux" }
+    ],
+    "testPresets": [
+        { "name": "windows", "configurePreset": "windows", "configuration": "Debug", "output": { "outputOnFailure": true } },
+        { "name": "windows-clang", "configurePreset": "windows-clang", "output": { "outputOnFailure": true } },
+        { "name": "linux", "configurePreset": "linux", "output": { "outputOnFailure": true } }
+    ]
+}

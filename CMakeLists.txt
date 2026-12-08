@@ -13,6 +13,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(DS5E_WERROR "Treat compiler warnings as errors" OFF)
 
+# The static C runtime on Windows: the programs need nothing installed beside them, and the static
+# vcpkg triplet (vcpkg.json, CMakePresets.json) builds SDL3 the same way.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 include(CTest)
 
 # Windows headers without their rarely used parts and without the min and max macros.
