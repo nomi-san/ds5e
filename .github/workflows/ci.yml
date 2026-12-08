@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 jobs:
-  # The host side as it ships: Windows first. Timing bounds loosen on a runner (CI is set), the
-  # structural checks do not.
+  # The host side as it ships: Windows first, through the CMake presets, with SDL3 for the agent from
+  # vcpkg. Timing bounds loosen on a runner (CI is set), the structural checks do not.
   windows:
     name: Windows, ${{ matrix.compiler }} ${{ matrix.config }}
     runs-on: windows-latest
@@ -22,16 +22,38 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { compiler: msvc, config: Debug }
-          - { compiler: msvc, config: Release }
-          - { compiler: clang, config: Debug }
+          - { compiler: msvc, config: Debug, preset: windows }
+          - { compiler: msvc, config: Release, preset: windows }
+          - { compiler: clang, config: Debug, preset: windows-clang }
     steps:
       - uses: actions/checkout@v7
 
-      # The newest Visual Studio on the runner, whichever it is: CMake picks it.
+      # The runner's vcpkg clone, which must hold vcpkg.json's baseline. The ports it builds are kept
+      # between runs, per runner image: they depend on its compiler.
+      - name: Set up vcpkg
+        id: vcpkg
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git -C $root cat-file -e "$baseline^{commit}" 2>$null
+          if ($LASTEXITCODE -ne 0) { git -C $root fetch --quiet origin }
+          $cache = Join-Path $env:RUNNER_TEMP vcpkg-cache
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          "VCPKG_ROOT=$root" >> $env:GITHUB_ENV
+          "VCPKG_BINARY_SOURCES=clear;files,$cache,readwrite" >> $env:GITHUB_ENV
+          "image=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Cache vcpkg's ports
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/vcpkg-cache
+          key: vcpkg-${{ steps.vcpkg.outputs.image }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ steps.vcpkg.outputs.image }}-
+
+      # The newest Visual Studio on the runner, whichever it is: the preset leaves the choice to CMake.
       - name: Configure (MSVC)
         if: matrix.compiler == 'msvc'
-        run: cmake -S . -B build -A x64 -DDS5E_WERROR=ON
+        run: cmake --preset windows -DDS5E_REQUIRE_AGENT=ON
 
       # The Clang that Visual Studio ships. Its STL refuses a Clang older than the one it was
       # released with, and the LLVM installed beside it on the runner can be older (Clang 20 beside
@@ -45,16 +67,16 @@ jobs:
           $cc = "$bin/clang.exe"
           $cxx = if (Test-Path "$bin/clang++.exe") { "$bin/clang++.exe" } else { $cc }
           & $cxx --version
-          cmake -S . -B build -G Ninja "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DDS5E_WERROR=ON
+          cmake --preset windows-clang "-DCMAKE_C_COMPILER=$cc" "-DCMAKE_CXX_COMPILER=$cxx" -DCMAKE_BUILD_TYPE=${{ matrix.config }} -DDS5E_REQUIRE_AGENT=ON
 
       - name: Build
-        run: cmake --build build --config ${{ matrix.config }}
+        run: cmake --build build/${{ matrix.preset }} --config ${{ matrix.config }}
 
       - name: Test
-        run: ctest --test-dir build -C ${{ matrix.config }} --output-on-failure
+        run: ctest --test-dir build/${{ matrix.preset }} -C ${{ matrix.config }} --output-on-failure
 
   # The same code on Linux, with the sanitizers: memory and undefined behaviour, and data races
-  # between the SDK's I/O threads and its callers.
+  # between the SDK's I/O threads and its callers. SDL3 for the agent is the distribution's.
   linux:
     name: Linux, ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -73,8 +95,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install Ninja and SDL3
+        run: sudo apt-get update && sudo apt-get install -y ninja-build libsdl3-dev
 
       # Recent kernels randomise mappings more widely than the sanitizers' runtimes expect.
       - name: Address space for the sanitizers
@@ -84,7 +106,7 @@ jobs:
       - name: Configure
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
-          -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DDS5E_WERROR=ON
+          -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DDS5E_WERROR=ON -DDS5E_REQUIRE_AGENT=ON
           "-DCMAKE_C_FLAGS=${{ matrix.flags }}" "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
           "-DCMAKE_EXE_LINKER_FLAGS=${{ matrix.flags }}"
 
