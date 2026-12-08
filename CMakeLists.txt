@@ -1,4 +1,4 @@
-# ds5e host side: protocol core, SDK and command-line tool. MIT License.
+# ds5e host side: protocol core, SDK, command-line tool and agent. MIT License.
 cmake_minimum_required(VERSION 3.25)
 project(ds5e
     VERSION 0.1.0
@@ -12,6 +12,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(DS5E_WERROR "Treat compiler warnings as errors" OFF)
+option(DS5E_REQUIRE_AGENT "Fail when SDL3 is missing rather than leave ds5e-agent out" OFF)
 
 # The static C runtime on Windows: the programs need nothing installed beside them, and the static
 # vcpkg triplet (vcpkg.json, CMakePresets.json) builds SDL3 the same way.
@@ -49,3 +50,4 @@ endfunction()
 add_subdirectory(protocol)
 add_subdirectory(sdk)
 add_subdirectory(apps/ds5e)
+add_subdirectory(apps/agent)
