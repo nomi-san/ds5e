@@ -28,11 +28,16 @@ void begin()
 void log(const char* format, ...)
 {
     char* text = history[next % kHistory];
+    // Seconds since boot, to the millisecond: lines from the UART and from UDP line up, and the
+    // time between events (link up, pad found) can be read off directly.
+    const uint32_t ms = millis();
+    const int stamp = snprintf(text, kLineSize, "%5lu.%03lu ", static_cast<unsigned long>(ms / 1000),
+                               static_cast<unsigned long>(ms % 1000));
     va_list args;
     va_start(args, format);
-    const int n = vsnprintf(text, kLineSize, format, args);
+    const int n = vsnprintf(text + stamp, kLineSize - static_cast<size_t>(stamp), format, args);
     va_end(args);
-    size_t length = n < 0 ? 0 : static_cast<size_t>(n);
+    size_t length = n < 0 ? static_cast<size_t>(stamp) : static_cast<size_t>(stamp + n);
     if (length >= kLineSize) length = kLineSize - 1;
     lengths[next % kHistory] = static_cast<uint16_t>(length);
     ++next;

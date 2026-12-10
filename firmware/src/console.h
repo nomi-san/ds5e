@@ -1,5 +1,6 @@
 // The debug console: lines to Serial1 (pin 1 TX, 115200 baud, 8N1) and into a short numbered
-// history, which the UDP log sends on to its subscribers. MIT License.
+// history, which the UDP log sends on to its subscribers. Each line starts with the seconds since
+// boot. MIT License.
 #pragma once
 
 #include <stddef.h>
