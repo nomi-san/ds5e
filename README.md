@@ -9,8 +9,8 @@ everything the console asks of a controller; the board supplies only the input: 
 triggers, touch and motion.
 
 > **Status: early development.** The protocol core, the host SDK and a reference agent work and are
-> tested against a virtual board. The firmware has its USB setup mode and enumerates as a DualSense,
-> but takes no network input yet. See the [roadmap](#roadmap).
+> tested against a virtual board. The firmware has its USB setup mode, enumerates as a DualSense and
+> answers on Ethernet, but takes no input over the network yet. See the [roadmap](#roadmap).
 
 ## How it works
 
@@ -46,7 +46,7 @@ Per controller:
 | [`docs/input-protocol.md`](docs/input-protocol.md) | UDP protocol between hosts and boards (draft v1) |
 | [`docs/setup-protocol.md`](docs/setup-protocol.md) | USB setup mode: how a board gets its address, port, key and label (draft v1) |
 | [`protocol/`](protocol/) | Protocol core shared by the firmware and the SDK: wire definitions (C header), codec, HMAC-SHA256 and sans-IO host and board sessions, with tests |
-| [`firmware/`](firmware/) | Teensy 4.1 firmware (PlatformIO, Teensyduino core) |
+| [`firmware/`](firmware/) | Teensy 4.1 firmware (PlatformIO, Teensyduino core) with its own Ethernet driver; [`firmware/lib/net/`](firmware/lib/net/) is its sans-IO IPv4 stack (ARP, ICMP echo, UDP), tested on the host |
 | [`sdk/`](sdk/) | C++ host library: sessions with any number of boards over UDP, discovery, and a virtual board for working without the hardware |
 | [`apps/ds5e/`](apps/ds5e/) | Command-line tool: `discover`, `setup`, `sim`, `monitor`, `pattern` |
 | [`apps/agent/`](apps/agent/) | Reference agent (SDL3): a gamepad and the keyboard drive a board, and the console's rumble, lightbar and player LEDs come back to the pad |
@@ -111,6 +111,12 @@ Windows needs no driver. On Linux, a udev rule gives your user access to boards 
 ```
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="0001", ATTRS{product}=="ds5e setup", TAG+="uaccess"
 ```
+
+A board with an address is on the network from its next start, in setup mode too: it answers ARP and
+ping. Set up in development mode (`--dev`), it also echoes UDP datagrams on port 7, for round-trip
+measurements, and serves its debug console on UDP port 9556: any datagram there subscribes the sender
+for a minute, beginning with the console's recent lines. The same console is on the board's serial
+pin 1 (TX1, 3.3 V, 115200 baud).
 
 ## Agent
 
