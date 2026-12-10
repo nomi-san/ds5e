@@ -1,8 +1,9 @@
 // ds5e firmware for the Teensy 4.1. MIT License.
 //
 // Without a DualSense on USB2 the board starts in setup mode (setup_mode.cpp, docs/setup-protocol.md);
-// with one, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). Debug console on
-// Serial1 (pin 1 TX, pin 0 RX, 115200 baud), with a short history of its lines (console.cpp).
+// with one, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). In both, Ethernet
+// comes up when the stored setup gives the board an address (network.cpp). Debug console on Serial1
+// (pin 1 TX, pin 0 RX, 115200 baud) and, in development mode, on UDP (console.cpp, network.cpp).
 #include <Arduino.h>
 #include <ds5e/protocol.h>
 #include <ds5e/setup.hpp>
@@ -13,6 +14,7 @@
 #include "console.h"
 #include "ds5_mirror.h"
 #include "identity.h"
+#include "network.h"
 #include "setup_mode.h"
 #include "storage.h"
 #include "usb_device.h"
@@ -126,18 +128,21 @@ void setup()
     const bool intact = storage::load(stored, saves);
     print_stored(stored, saves, intact);
 
+    uint8_t mac[6];
+    identity::mac_address(mac);
     if (auth_pad_present()) {
         console::log("mode: normal");
         if (!ds5::begin()) console::log("no descriptor source compiled in: USB1 stays off");
-        return;
+    } else {
+        console::log("mode: setup, no DualSense on the host port");
+        ds5e::SetupBoard::Identity id;
+        id.board_id = identity::board_id();
+        id.firmware_version = identity::kFirmwareVersion;
+        memcpy(id.mac, mac, sizeof mac);
+        setup_mode::begin(id, stored, saves);
+        in_setup_mode = true;
     }
-    console::log("mode: setup, no DualSense on the host port");
-    ds5e::SetupBoard::Identity id;
-    id.board_id = identity::board_id();
-    id.firmware_version = identity::kFirmwareVersion;
-    identity::mac_address(id.mac);
-    setup_mode::begin(id, stored, saves);
-    in_setup_mode = true;
+    network::begin(stored, mac);
 }
 
 void loop()
@@ -149,4 +154,5 @@ void loop()
     } else {
         ds5::poll();
     }
+    network::poll();
 }
