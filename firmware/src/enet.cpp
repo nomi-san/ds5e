@@ -227,9 +227,38 @@ void rmii_pins()
     IOMUXC_ENET_RXERR_SELECT_INPUT = 1;         // GPIO_B1_11
 }
 
+// --- Counters -----------------------------------------------------------------------------------------
+volatile uint32_t* const kMib[7] = {&ENET_IEEE_R_FRAME_OK, &ENET_IEEE_T_FRAME_OK, &ENET_IEEE_R_CRC,
+                                    &ENET_IEEE_R_ALIGN,    &ENET_IEEE_R_MACERR,   &ENET_RMON_R_FRAG,
+                                    &ENET_RMON_R_JAB};
+
+// The frame counters are 16 bits wide: add what each moved since the last look.
+void update_mib()
+{
+    uint32_t* const sums[7] = {&counts.rx_ok,    &counts.tx_ok,       &counts.rx_crc,    &counts.rx_align,
+                               &counts.rx_overflow, &counts.rx_fragments, &counts.rx_jabbers};
+    for (size_t i = 0; i < 7; ++i) {
+        const uint16_t now = static_cast<uint16_t>(*kMib[i]);
+        *sums[i] += static_cast<uint16_t>(now - mib_last[i]);
+        mib_last[i] = now;
+    }
+}
+
+// A MAC restart may reset the counters (seen 2026-12-10: a link flap turned 4 sent frames into 65538):
+// count up to the restart, then start again from whatever they read after it.
+void rebase_mib()
+{
+    for (size_t i = 0; i < 7; ++i) mib_last[i] = static_cast<uint16_t>(*kMib[i]);
+}
+
 // --- MAC ----------------------------------------------------------------------------------------------
 // Stopping the MAC (ETHEREN off) also resets its descriptor pointers to the start of the rings.
-void mac_stop() { ENET_ECR = kEcr; }
+void mac_stop()
+{
+    update_mib();
+    ENET_ECR = kEcr;
+    rebase_mib();
+}
 
 void mac_start(const Link& l)
 {
@@ -274,24 +303,8 @@ void mac_start(const Link& l)
     ENET_MRBR = kBufferSize;
     barrier();
     ENET_ECR = kEcr | ENET_ECR_ETHEREN;
+    rebase_mib();
     ENET_RDAR = ENET_RDAR_RDAR;
-}
-
-// --- Counters -----------------------------------------------------------------------------------------
-volatile uint32_t* const kMib[7] = {&ENET_IEEE_R_FRAME_OK, &ENET_IEEE_T_FRAME_OK, &ENET_IEEE_R_CRC,
-                                    &ENET_IEEE_R_ALIGN,    &ENET_IEEE_R_MACERR,   &ENET_RMON_R_FRAG,
-                                    &ENET_RMON_R_JAB};
-
-// The frame counters are 16 bits wide: add what each moved since the last look.
-void update_mib()
-{
-    uint32_t* const sums[7] = {&counts.rx_ok,    &counts.tx_ok,       &counts.rx_crc,    &counts.rx_align,
-                               &counts.rx_overflow, &counts.rx_fragments, &counts.rx_jabbers};
-    for (size_t i = 0; i < 7; ++i) {
-        const uint16_t now = static_cast<uint16_t>(*kMib[i]);
-        *sums[i] += static_cast<uint16_t>(now - mib_last[i]);
-        mib_last[i] = now;
-    }
 }
 
 // --- MDIO polling while running ---------------------------------------------------------------------------
@@ -368,7 +381,7 @@ void begin(const uint8_t mac[6])
     memcpy(own_mac, mac, sizeof own_mac);
     start_clocks();
     ENET_MIBC = 0;  // statistics on
-    for (size_t i = 0; i < 7; ++i) mib_last[i] = static_cast<uint16_t>(*kMib[i]);
+    rebase_mib();
     phy_pins();
     GPIO7_DR_SET = kPhyPower;
     step = Step::PoweringUp;
