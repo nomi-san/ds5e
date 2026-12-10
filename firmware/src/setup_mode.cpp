@@ -9,6 +9,7 @@
 #include <new>
 #include <string.h>
 
+#include "console.h"
 #include "storage.h"
 #include "usb_device.h"
 
@@ -206,7 +207,7 @@ void poll()
 
     if (action == ds5e::SetupBoard::Action::Write) {
         const bool ok = storage::store(record);
-        Serial1.printf("setup: %s\r\n", ok ? "written to flash" : "writing flash failed");
+        console::log("setup: %s", ok ? "written to flash" : "writing flash failed");
         NVIC_DISABLE_IRQ(IRQ_USB1);
         board->write_done(ok);
         NVIC_ENABLE_IRQ(IRQ_USB1);
@@ -217,8 +218,8 @@ void poll()
             restart_seen_ms = millis();
         } else if (millis() - restart_seen_ms >= kRestartDelayMs) {
             if (action == ds5e::SetupBoard::Action::Reboot) {
-                Serial1.println("setup: restart");
-                Serial1.flush();
+                console::log("setup: restart");
+                console::flush();
                 SCB_AIRCR = 0x05FA0004;
                 while (true) {}
             }

@@ -1,8 +1,8 @@
 // ds5e firmware for the Teensy 4.1. MIT License.
 //
 // Without a DualSense on USB2 the board starts in setup mode (setup_mode.cpp, docs/setup-protocol.md);
-// with one, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). Debug console
-// on Serial1 (pin 1 TX, pin 0 RX, 115200 baud).
+// with one, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). Debug console on
+// Serial1 (pin 1 TX, pin 0 RX, 115200 baud), with a short history of its lines (console.cpp).
 #include <Arduino.h>
 #include <ds5e/protocol.h>
 #include <ds5e/setup.hpp>
@@ -10,6 +10,7 @@
 #include <ds5e/wire.hpp>
 #include <string.h>
 
+#include "console.h"
 #include "ds5_mirror.h"
 #include "identity.h"
 #include "setup_mode.h"
@@ -17,8 +18,6 @@
 #include "usb_device.h"
 
 namespace {
-
-constexpr uint32_t kConsoleBaud = 115200;
 
 bool in_setup_mode;
 
@@ -36,50 +35,48 @@ bool auth_pad_present()
 void print_stored(const ds5e::BoardSetup& s, uint32_t saves, bool intact)
 {
     if (!intact) {
-        Serial1.println("setup: none stored");
+        console::log("setup: none stored");
         return;
     }
     const ds5e_setup_config& c = s.config;
     if (!s.set_up()) {
-        Serial1.printf("setup: not set up, %lu writes\r\n", static_cast<unsigned long>(saves));
+        console::log("setup: not set up, %lu writes", static_cast<unsigned long>(saves));
         return;
     }
     const uint16_t port = c.port;
-    Serial1.printf("setup: %u.%u.%u.%u mask %u.%u.%u.%u gateway %u.%u.%u.%u port %u, %s, %lu writes\r\n",
-                   c.address[0], c.address[1], c.address[2], c.address[3], c.netmask[0], c.netmask[1], c.netmask[2],
-                   c.netmask[3], c.gateway[0], c.gateway[1], c.gateway[2], c.gateway[3], port ? port : DS5E_DEFAULT_PORT,
-                   c.auth_mode == DS5E_AUTH_HMAC_SHA256 ? "HMAC" : "development mode", static_cast<unsigned long>(saves));
+    console::log("setup: %u.%u.%u.%u mask %u.%u.%u.%u gateway %u.%u.%u.%u port %u, %s, %lu writes", c.address[0],
+                 c.address[1], c.address[2], c.address[3], c.netmask[0], c.netmask[1], c.netmask[2], c.netmask[3],
+                 c.gateway[0], c.gateway[1], c.gateway[2], c.gateway[3], port ? port : DS5E_DEFAULT_PORT,
+                 c.auth_mode == DS5E_AUTH_HMAC_SHA256 ? "HMAC" : "development mode", static_cast<unsigned long>(saves));
 }
 
 void print_event(const usbdev::Event& e)
 {
     switch (e.kind) {
     case usbdev::EvReset:
-        Serial1.println("usb: bus reset");
+        console::log("usb: bus reset");
         break;
     case usbdev::EvAddress:
-        Serial1.printf("usb: address %u\r\n", e.a);
+        console::log("usb: address %u", e.a);
         break;
     case usbdev::EvConfigured:
-        Serial1.printf("usb: configuration %u, %s speed\r\n", e.a, usbdev::high_speed() ? "high" : "full");
+        console::log("usb: configuration %u, %s speed", e.a, usbdev::high_speed() ? "high" : "full");
         break;
     case usbdev::EvAlternate:
-        Serial1.printf("usb: interface %u alt %u\r\n", e.a, e.b);
+        console::log("usb: interface %u alt %u", e.a, e.b);
         break;
     case usbdev::EvStall:
-        Serial1.printf("usb: stall %02X %02X wValue %04lX wIndex %04lX\r\n", e.a, e.b,
-                       static_cast<unsigned long>(e.c >> 16), static_cast<unsigned long>(e.c & 0xFFFF));
+        console::log("usb: stall %02X %02X wValue %04lX wIndex %04lX", e.a, e.b, static_cast<unsigned long>(e.c >> 16),
+                     static_cast<unsigned long>(e.c & 0xFFFF));
         break;
     case usbdev::EvSuspend:
-        Serial1.println("usb: suspend");
+        console::log("usb: suspend");
         break;
     case usbdev::EvControlOut:
-        Serial1.printf("usb: control out req %02X wValue %04X data %08lX\r\n", e.a, e.b,
-                       static_cast<unsigned long>(e.c));
+        console::log("usb: control out req %02X wValue %04X data %08lX", e.a, e.b, static_cast<unsigned long>(e.c));
         break;
     case usbdev::EvOutputReport:
-        Serial1.printf("usb: output report %02X, %u bytes, %08lX\r\n", e.a, e.b,
-                       static_cast<unsigned long>(e.c));
+        console::log("usb: output report %02X, %u bytes, %08lX", e.a, e.b, static_cast<unsigned long>(e.c));
         break;
     }
 }
@@ -110,8 +107,8 @@ void protocol_self_test()
     const uint32_t start = micros();
     for (int i = 0; i < kRounds; ++i) verified += signer.verify(datagram, n) ? 1 : 0;
     const uint32_t elapsed = micros() - start;
-    Serial1.printf("protocol self-test: %s, STATE verify %lu ns\r\n", ok && verified == kRounds ? "ok" : "FAILED",
-                   static_cast<unsigned long>(elapsed * 1000ul / kRounds));
+    console::log("protocol self-test: %s, STATE verify %lu ns", ok && verified == kRounds ? "ok" : "FAILED",
+                 static_cast<unsigned long>(elapsed * 1000ul / kRounds));
 }
 
 }  // namespace
@@ -119,9 +116,9 @@ void protocol_self_test()
 void setup()
 {
     pinMode(LED_BUILTIN, OUTPUT);
-    Serial1.begin(kConsoleBaud);
-    Serial1.printf("ds5e firmware %lu.%lu.%lu, protocol v%u\r\n", identity::kFirmwareVersion >> 16,
-                   identity::kFirmwareVersion >> 8 & 0xFF, identity::kFirmwareVersion & 0xFF, DS5E_PROTOCOL_VERSION);
+    console::begin();
+    console::log("ds5e firmware %lu.%lu.%lu, protocol v%u", identity::kFirmwareVersion >> 16,
+                 identity::kFirmwareVersion >> 8 & 0xFF, identity::kFirmwareVersion & 0xFF, DS5E_PROTOCOL_VERSION);
     protocol_self_test();
 
     ds5e::BoardSetup stored;
@@ -130,11 +127,11 @@ void setup()
     print_stored(stored, saves, intact);
 
     if (auth_pad_present()) {
-        Serial1.println("mode: normal");
-        if (!ds5::begin()) Serial1.println("no descriptor source compiled in: USB1 stays off");
+        console::log("mode: normal");
+        if (!ds5::begin()) console::log("no descriptor source compiled in: USB1 stays off");
         return;
     }
-    Serial1.println("mode: setup, no DualSense on the host port");
+    console::log("mode: setup, no DualSense on the host port");
     ds5e::SetupBoard::Identity id;
     id.board_id = identity::board_id();
     id.firmware_version = identity::kFirmwareVersion;
