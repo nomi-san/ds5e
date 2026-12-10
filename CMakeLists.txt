@@ -1,4 +1,5 @@
-# ds5e host side: protocol core, SDK, command-line tool and agent. MIT License.
+# ds5e host side: protocol core, SDK, command-line tool and agent, plus the board's network stack
+# for its tests. MIT License.
 cmake_minimum_required(VERSION 3.25)
 project(ds5e
     VERSION 0.1.0
@@ -48,6 +49,7 @@ function(ds5e_strict_warnings target)
 endfunction()
 
 add_subdirectory(protocol)
+add_subdirectory(firmware/lib/net)
 add_subdirectory(sdk)
 add_subdirectory(apps/ds5e)
 add_subdirectory(apps/agent)

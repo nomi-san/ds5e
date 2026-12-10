@@ -1,0 +1,13 @@
+{
+  "name": "ds5e-net",
+  "version": "0.1.0",
+  "description": "ds5e board: a minimal sans-IO IPv4 stack (ARP, ICMP echo, UDP)",
+  "keywords": ["ipv4", "udp", "arp", "sans-io"],
+  "license": "MIT",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "include"
+  }
+}
