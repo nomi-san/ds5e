@@ -2,10 +2,11 @@
 //
 // Descriptors come from a local capture (generated/ds5_capture.h, gitignored and made by
 // .local/probes/gen_ds5_capture.py), which equals what the attached pad reports. With the pad on the
-// host port (auth_pad.cpp) the board is a proxy for it: the host's HID class requests go to the pad
-// and its answers come back, the pad's input reports go to the host and the host's output reports
-// to the pad. Without the pad, input reports are neutral and feature reports are not answered. The
-// console's audio stays local for now: dropped on the way in, silence on the way out.
+// host port (auth_pad.cpp) the board is a proxy for it: the host's HID and audio class requests go
+// to the pad and its answers come back, the pad's input reports go to the host and the host's output
+// reports to the pad. Without the pad, input reports are neutral and feature reports are not
+// answered. The console's audio streams stay local for now: dropped on the way in, silence on the
+// way out.
 #include "ds5_mirror.h"
 
 #include <Arduino.h>
@@ -330,8 +331,8 @@ bool hid(const Setup& s, ControlReply& r)
     return false;
 }
 
-// USB Audio 1.0 requests to the audio interfaces and the isochronous endpoints. Until the pad
-// answers them (M4), reads get plausible values: 48 kHz, 0 dB, unmuted.
+// USB Audio 1.0 requests to the audio interfaces and the isochronous endpoints: the pad answers them
+// (volume and mute reach it so). Without the pad, reads get plausible values: 48 kHz, 0 dB, unmuted.
 bool audio(const Setup& s, ControlReply& r)
 {
     const uint8_t kind = s.bmRequestType & 0x7F;
@@ -339,6 +340,7 @@ bool audio(const Setup& s, ControlReply& r)
     const bool to_interface = kind == 0x21 && target <= kMicInterface;
     const bool to_endpoint = kind == 0x22 && (target == 0x01 || target == 0x82);
     if (!to_interface && !to_endpoint) return false;
+    if (forward(s, r)) return true;
     if (!(s.bmRequestType & 0x80)) {  // SET_*
         r.kind = s.wLength ? ControlReply::Out : ControlReply::Ack;
         r.length = s.wLength;
@@ -367,8 +369,9 @@ void control(const Setup& s, ControlReply& r)
 void control_out(const Setup& s, const uint8_t* data, uint16_t length)
 {
     // A forwarded write: always on to service_forward(), which stalls it if the pad is gone by now.
-    if (fwd.token == usbdev::control_token() && fwd.setup.bRequest == s.bRequest && fwd.setup.wValue == s.wValue &&
-        !(s.bmRequestType & 0x80) && (s.wIndex & 0xFF) == kHidInterface) {
+    if (fwd.token == usbdev::control_token() && fwd.setup.bmRequestType == s.bmRequestType &&
+        fwd.setup.bRequest == s.bRequest && fwd.setup.wValue == s.wValue && fwd.setup.wIndex == s.wIndex &&
+        !(s.bmRequestType & 0x80)) {
         const uint16_t n = length < sizeof fwd.out ? length : sizeof fwd.out;
         memcpy(fwd.out, data, n);
         fwd.out_length = n;
