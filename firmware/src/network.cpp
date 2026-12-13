@@ -7,6 +7,7 @@
 #include <new>
 #include <string.h>
 
+#include "auth_pad.h"
 #include "console.h"
 #include "enet.h"
 
@@ -37,6 +38,10 @@ ds5e::net::Datagram    datagram;  // 1.5 KB: here rather than on the call stack
 uint32_t               next_report_us = 0;
 uint32_t               reported_errors = 0;
 uint32_t               reported_activity = 0;
+bool                   pad_waiting = false;  // a pad control transfer runs for pad_requester
+bool                   pad_request_in = false;
+ds5e::Endpoint         pad_requester;
+uint8_t                pad_reply[2 + auth_pad::kMaxControl];
 
 uint32_t ip_of(const uint8_t a[4])
 {
@@ -85,6 +90,78 @@ void subscribe(const ds5e::Endpoint& from, uint32_t now_us)
     }
 }
 
+void answer_pad(const ds5e::Endpoint& to, uint8_t kind, uint8_t status, const uint8_t* data, size_t length,
+                uint32_t now_us)
+{
+    pad_reply[0] = kind;
+    pad_reply[1] = status;
+    if (length) memcpy(pad_reply + 2, data, length);
+    stack->send_udp(kPadPort, to, pad_reply, 2 + length, now_us);
+    transmit_queued();
+}
+
+void put32(uint8_t* p, uint32_t v)
+{
+    for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>(v >> (8 * i));
+}
+
+void serve_pad(uint32_t now_us)
+{
+    const uint8_t* d = datagram.data;
+    const size_t n = datagram.length;
+    const uint8_t kind = n ? d[0] : '?';
+    if (!auth_pad::present() && (kind == 'I' || kind == 'C')) {
+        answer_pad(datagram.from, kind, kPadAbsent, nullptr, 0, now_us);
+        return;
+    }
+    if (kind == 'I' && n == 1) {
+        uint8_t body[8 + auth_pad::kInputSize];
+        size_t length = 0;
+        if (!auth_pad::latest_input(body + 8, length)) {
+            answer_pad(datagram.from, kind, kPadNoReport, nullptr, 0, now_us);
+            return;
+        }
+        put32(body, auth_pad::input_count());
+        put32(body + 4, auth_pad::input_age_us());
+        answer_pad(datagram.from, kind, kPadOk, body, 8 + length, now_us);
+        return;
+    }
+    if (kind == 'C' && n >= 9) {
+        auth_pad::Setup s;
+        s.bmRequestType = d[1];
+        s.bRequest = d[2];
+        s.wValue = static_cast<uint16_t>(d[3] | d[4] << 8);
+        s.wIndex = static_cast<uint16_t>(d[5] | d[6] << 8);
+        s.wLength = static_cast<uint16_t>(d[7] | d[8] << 8);
+        const bool in = (s.bmRequestType & 0x80) != 0;
+        const size_t expected = 9 + (in ? 0 : static_cast<size_t>(s.wLength));
+        if (s.wLength > auth_pad::kMaxControl || n != expected) {
+            answer_pad(datagram.from, kind, kPadBadRequest, nullptr, 0, now_us);
+        } else if (pad_waiting || !auth_pad::start_control(s, d + 9)) {
+            answer_pad(datagram.from, kind, kPadBusy, nullptr, 0, now_us);
+        } else {
+            pad_waiting = true;
+            pad_request_in = in;
+            pad_requester = datagram.from;
+        }
+        return;
+    }
+    answer_pad(datagram.from, kind, kPadBadRequest, nullptr, 0, now_us);
+}
+
+// Answers a pad control transfer once it ended.
+void finish_pad(uint32_t now_us)
+{
+    if (!pad_waiting) return;
+    const uint8_t* data = nullptr;
+    uint16_t length = 0;
+    const auth_pad::Status s = auth_pad::control_status(data, length);
+    if (s == auth_pad::Status::Pending) return;
+    pad_waiting = false;
+    const bool ok = s == auth_pad::Status::Done;
+    answer_pad(pad_requester, 'C', ok ? kPadOk : kPadFailed, data, ok && pad_request_in ? length : 0, now_us);
+}
+
 void serve(uint32_t now_us)
 {
     while (stack->poll_datagram(datagram)) {
@@ -93,6 +170,8 @@ void serve(uint32_t now_us)
             transmit_queued();  // straight back: the echo measures the round trip
         } else if (datagram.port == kLogPort) {
             subscribe(datagram.from, now_us);
+        } else if (datagram.port == kPadPort) {
+            serve_pad(now_us);
         }
     }
 }
@@ -176,13 +255,14 @@ void begin(const ds5e::BoardSetup& setup, const uint8_t mac[6])
     if (development) {
         stack->listen(kEchoPort);
         stack->listen(kLogPort);
+        stack->listen(kPadPort);
     }
     enet::begin(mac);
     char ip[16];
     char mask[16];
     console::log("net: %s mask %s, MAC %02x:%02x:%02x:%02x:%02x:%02x%s", dotted(ip, config.address),
                  dotted(mask, config.netmask), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-                 development ? ", development mode: echo on UDP 7, console on UDP 9556" : "");
+                 development ? ", development mode: echo on UDP 7, console on UDP 9556, pad on UDP 9557" : "");
 }
 
 void poll()
@@ -223,7 +303,10 @@ void poll()
     uint32_t deadline;
     if (stack->poll_timeout(deadline) && ds5e::time_reached(now, deadline)) stack->handle_timeout(now);
     log_events();
-    if (development) feed_log(now);
+    if (development) {
+        finish_pad(now);
+        feed_log(now);
+    }
     transmit_queued();
     report(now);
 }
