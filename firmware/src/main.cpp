@@ -1,7 +1,8 @@
 // ds5e firmware for the Teensy 4.1. MIT License.
 //
-// Without a DualSense on USB2 the board starts in setup mode (setup_mode.cpp, docs/setup-protocol.md);
-// with one, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). In both, Ethernet
+// The board powers its USB host port and gives the DualSense there (the auth pad, auth_pad.cpp) about
+// 3 s to appear. Without it the board starts in setup mode (setup_mode.cpp, docs/setup-protocol.md);
+// with it, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). In both, Ethernet
 // comes up when the stored setup gives the board an address (network.cpp). Debug console on Serial1
 // (pin 1 TX, pin 0 RX, 115200 baud) and, in development mode, on UDP (console.cpp, network.cpp).
 #include <Arduino.h>
@@ -11,6 +12,7 @@
 #include <ds5e/wire.hpp>
 #include <string.h>
 
+#include "auth_pad.h"
 #include "console.h"
 #include "ds5_mirror.h"
 #include "identity.h"
@@ -21,16 +23,27 @@
 
 namespace {
 
+// A DualSense on the host port was claimed 1.7 s after its 5 V came on (2026-12-13), so 2 s left too
+// little margin.
+constexpr uint32_t kAuthPadWaitMs = 3000;
+
 bool in_setup_mode;
 
-// Normal mode needs the DualSense on USB2. Until the USB host side exists (M3) the board takes it as
-// absent, unless the build says otherwise (the teensy41_mirror environment).
-bool auth_pad_present()
+// Normal mode needs the DualSense on USB2: it gets kAuthPadWaitMs to power up from the host port and
+// enumerate. Development builds can override the choice: DS5E_ASSUME_AUTH_PAD (the teensy41_mirror
+// environment) goes to normal mode regardless, DS5E_FORCE_SETUP_MODE to setup mode regardless, which
+// sets up a board without unplugging its pad.
+bool auth_pad_attached()
 {
-#ifdef DS5E_ASSUME_AUTH_PAD
+    const uint32_t start = millis();
+    while (!auth_pad::present() && millis() - start < kAuthPadWaitMs) auth_pad::poll();
+    auth_pad::poll();  // its log line
+#if defined(DS5E_FORCE_SETUP_MODE)
+    return false;
+#elif defined(DS5E_ASSUME_AUTH_PAD)
     return true;
 #else
-    return false;
+    return auth_pad::present();
 #endif
 }
 
@@ -130,7 +143,8 @@ void setup()
 
     uint8_t mac[6];
     identity::mac_address(mac);
-    if (auth_pad_present()) {
+    auth_pad::begin();
+    if (auth_pad_attached()) {
         console::log("mode: normal");
         if (!ds5::begin()) console::log("no descriptor source compiled in: USB1 stays off");
     } else {
@@ -154,5 +168,6 @@ void loop()
     } else {
         ds5::poll();
     }
+    auth_pad::poll();
     network::poll();
 }
