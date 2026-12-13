@@ -7,6 +7,7 @@
 #include <new>
 #include <string.h>
 
+#include "audio_relay.h"
 #include "auth_pad.h"
 #include "console.h"
 #include "ds5_mirror.h"
@@ -111,7 +112,7 @@ void serve_pad(uint32_t now_us)
     const uint8_t* d = datagram.data;
     const size_t n = datagram.length;
     const uint8_t kind = n ? d[0] : '?';
-    if (!auth_pad::present() && kind != '?' && strchr("ICDKO", kind)) {
+    if (!auth_pad::present() && kind != '?' && strchr("ICDKOAM", kind)) {
         answer_pad(datagram.from, kind, kPadAbsent, nullptr, 0, now_us);
         return;
     }
@@ -154,6 +155,18 @@ void serve_pad(uint32_t now_us)
     }
     if (kind == 'O' && n == 5) {  // the left stick at x, y for a while, in the relayed reports
         ds5::overlay_stick(d[1], d[2], static_cast<uint16_t>(d[3] | d[4] << 8));
+        answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
+        return;
+    }
+    if (kind == 'A' && n == 8) {  // a test tone on the pad's speaker stream: channels, Hz, amplitude, ms
+        audio_relay::tone(d[1], static_cast<uint16_t>(d[2] | d[3] << 8), static_cast<uint16_t>(d[4] | d[5] << 8),
+                          static_cast<uint16_t>(d[6] | d[7] << 8));
+        answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
+        return;
+    }
+    if (kind == 'M' && n == 2 && d[1] <= 2) {  // how the speaker descriptors address the pad
+        auth_pad::set_split_mode(static_cast<auth_pad::SplitMode>(d[1]));
+        console::log("audio: pad descriptor mode set to %s", d[1] == 0 ? "auto" : d[1] == 1 ? "split" : "plain");
         answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
         return;
     }
