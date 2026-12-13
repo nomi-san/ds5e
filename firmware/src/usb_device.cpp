@@ -431,7 +431,9 @@ void begin(const Callbacks& callbacks)
 
     USB1_USBMODE = USB_USBMODE_CM(2) | USB_USBMODE_SLOM;  // device mode, setup lockouts off
     memset(queue, 0, sizeof queue);
-    queue[0].config = (kEp0MaxPacket << 16) | kQhInterruptOnSetup;
+    // A control OUT ends at wLength. Waiting for a zero-length packet after a full
+    // 64-byte packet would keep the data stage pending and block the deferred status.
+    queue[0].config = (kEp0MaxPacket << 16) | kQhInterruptOnSetup | kQhNoZeroLengthTermination;
     queue[1].config = (kEp0MaxPacket << 16);
     USB1_ENDPOINTLISTADDR = reinterpret_cast<uint32_t>(&queue);
     USB1_USBINTR = USB_USBINTR_UE | USB_USBINTR_UEE | USB_USBINTR_URE | USB_USBINTR_SLE;
