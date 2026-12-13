@@ -11,8 +11,8 @@ triggers, touch and motion.
 > **Status: early development.** The protocol core, the host SDK and a reference agent work and are
 > tested against a virtual board. The firmware has its USB setup mode, answers on Ethernet, and passes
 > the DualSense on its USB host port through to the USB host it poses to as a DualSense: requests,
-> input and output, so far checked with a PC in the console's place. It takes no input over the network
-> yet. See the [roadmap](#roadmap).
+> input, output, and the speaker and haptics stream, checked with a PC and with a PS5. It takes no
+> input over the network yet. See the [roadmap](#roadmap).
 
 ## How it works
 
