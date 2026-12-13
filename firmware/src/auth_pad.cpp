@@ -229,6 +229,12 @@ void log_status()
 void begin()
 {
     host.begin();
+    // Full speed only (PORTSC1 PFSC: no high-speed chirp). With the board's Ethernet running, the pad's
+    // 480 Mbit/s link tripped the PHY's high-speed disconnect detector within 0.2 s, and with the
+    // detector off stopped soon after the link came up (2026-12-13). 12 Mbit/s signalling has far more
+    // margin, and the pad's job, authentication, needs only short transfers. Written without the
+    // change bits, which a 1 would clear.
+    USB2_PORTSC1 = (USB2_PORTSC1 & ~(USB_PORTSC1_CSC | USB_PORTSC1_PEC | USB_PORTSC1_OCC)) | USB_PORTSC1_PFSC;
 }
 
 void poll()
