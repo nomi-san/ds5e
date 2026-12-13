@@ -43,6 +43,9 @@ uint8_t  ep0_buffer[512] __attribute__((aligned(32)));
 Setup    ep0_pending;         // request whose OUT data stage is in flight
 uint32_t ep0_pending_length;
 uint32_t ep0_notify;          // ENDPTCOMPLETE bit that ends the pending OUT request
+volatile uint32_t control_seq;       // numbers the control requests (control_token())
+volatile bool     control_deferred;  // the current request waits for complete_*() or stall_control()
+Setup             deferred_setup;
 uint32_t notify_mask;         // endpoints with completion callbacks
 volatile uint8_t current_configuration;
 uint8_t  alt_setting[16];
@@ -99,6 +102,19 @@ void ep0_receive(void* data, uint32_t length, bool notify)
 }
 
 void ep0_ack() { ep0_receive(nullptr, 0, false); }
+
+// Control write whose status stage waits: only the OUT data stage, reported when it completes.
+void ep0_receive_data(void* data, uint32_t length)
+{
+    prepare(&ep0_data, data, length);
+    ep0_data.token |= kTokenIoc;
+    queue[0].next = reinterpret_cast<uint32_t>(&ep0_data);
+    queue[0].token = 0;
+    USB1_ENDPTCOMPLETE = (1u << 0) | (1u << 16);
+    USB1_ENDPTPRIME |= 1u << 0;
+    ep0_notify = 1u << 0;
+    while (USB1_ENDPTPRIME) {}
+}
 
 void ep0_complete()
 {
@@ -209,10 +225,20 @@ void handle_setup(const Setup& s)
         case ControlReply::Out:
             ep0_pending = s;
             ep0_pending_length = s.wLength < sizeof ep0_buffer ? s.wLength : sizeof ep0_buffer;
-            ep0_receive(ep0_buffer, ep0_pending_length, true);
+            if (reply.defer_status && ep0_pending_length) {
+                deferred_setup = s;
+                control_deferred = true;
+                ep0_receive_data(ep0_buffer, ep0_pending_length);
+            } else {
+                ep0_receive(ep0_buffer, ep0_pending_length, true);
+            }
             return;
         case ControlReply::Ack:
             ep0_ack();
+            return;
+        case ControlReply::Defer:
+            deferred_setup = s;
+            control_deferred = true;
             return;
         case ControlReply::Stall:
             break;
@@ -270,6 +296,8 @@ void isr()
             USB1_ENDPTFLUSH = (1u << 16) | (1u << 0);
             while (USB1_ENDPTFLUSH & ((1u << 16) | (1u << 0))) {}
             ep0_notify = 0;
+            control_seq = control_seq + 1;
+            control_deferred = false;
             Setup s;
             s.bmRequestType = w1 & 0xFF;
             s.bRequest = (w1 >> 8) & 0xFF;
@@ -297,6 +325,8 @@ void isr()
         while (USB1_ENDPTPRIME) {}
         USB1_ENDPTFLUSH = 0xFFFFFFFF;
         current_configuration = 0;
+        control_seq = control_seq + 1;
+        control_deferred = false;
         reset_endpoints();
         log_event(EvReset);
     }
@@ -454,6 +484,57 @@ void receive(uint8_t ep, Transfer* t)
 }
 
 uint32_t remaining(const Transfer* t) { return (t->token >> 16) & 0x7FFF; }
+
+uint32_t control_token() { return control_seq; }
+
+namespace {
+
+// Masks the USB1 interrupt while a deferred request is ended from loop(). True when the request is
+// still the current one and still open.
+class Ep0Lock {
+public:
+    Ep0Lock() { NVIC_DISABLE_IRQ(IRQ_USB1); }
+    ~Ep0Lock() { NVIC_ENABLE_IRQ(IRQ_USB1); }
+    Ep0Lock(const Ep0Lock&) = delete;
+    Ep0Lock& operator=(const Ep0Lock&) = delete;
+};
+
+bool take_deferred(uint32_t token)
+{
+    if (!control_deferred || token != control_seq) return false;
+    control_deferred = false;
+    return true;
+}
+
+}  // namespace
+
+bool complete_in(uint32_t token, const void* data, uint16_t length)
+{
+    Ep0Lock lock;
+    if (!take_deferred(token)) return false;
+    const uint32_t n = clamp_length(length, deferred_setup.wLength);
+    if (n) memcpy(ep0_buffer, data, n);
+    ep0_transmit(ep0_buffer, n);
+    return true;
+}
+
+bool complete_status(uint32_t token)
+{
+    Ep0Lock lock;
+    if (!take_deferred(token)) return false;
+    ep0_ack();
+    return true;
+}
+
+bool stall_control(uint32_t token)
+{
+    Ep0Lock lock;
+    if (!take_deferred(token)) return false;
+    stall_ep0();
+    log_event(EvStall, deferred_setup.bmRequestType, deferred_setup.bRequest,
+              (static_cast<uint32_t>(deferred_setup.wValue) << 16) | deferred_setup.wIndex);
+    return true;
+}
 
 __attribute__((weak)) void before_reset() {}
 

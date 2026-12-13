@@ -31,12 +31,16 @@ struct alignas(32) Transfer {
 
 using TransferCallback = void (*)(Transfer* done);
 
-// A callback's answer to a control request the driver does not handle itself.
+// A callback's answer to a control request the driver does not handle itself. Defer leaves the
+// request open (the controller NAKs the host meanwhile) until complete_in(), complete_status() or
+// stall_control() ends it; an Out with defer_status receives the data stage at once but holds the
+// status stage the same way, so a forwarded write is acknowledged only once its target took it.
 struct ControlReply {
-    enum Kind : uint8_t { Stall, In, Out, Ack };
+    enum Kind : uint8_t { Stall, In, Out, Ack, Defer };
     Kind        kind = Stall;
     const void* data = nullptr;  // In: bytes to send, copied before the callback's caller returns
     uint16_t    length = 0;      // In: bytes to send. Out: bytes to receive
+    bool        defer_status = false;
 };
 
 struct Callbacks {
@@ -63,6 +67,16 @@ void prepare(Transfer* t, const void* data, uint32_t length, uint32_t param = 0)
 void transmit(uint8_t ep, Transfer* t);  // device to host
 void receive(uint8_t ep, Transfer* t);   // host to device
 uint32_t remaining(const Transfer* t);   // bytes a completed transfer did not move
+
+// The number of the control request being answered: each SETUP from the host (which ends the one
+// before) and each bus reset start a new one. A deferred answer names the request it belongs to; read
+// it in the control or control_out callback.
+uint32_t control_token();
+// End a deferred request: with the data stage of a device-to-host request, with the status stage of
+// a host-to-device one, or with a stall. From loop(). False when the host has moved on.
+bool complete_in(uint32_t token, const void* data, uint16_t length);
+bool complete_status(uint32_t token);
+bool stall_control(uint32_t token);
 
 [[noreturn]] void reboot_to_bootloader();
 // Called with interrupts off right before the board resets itself (into the bootloader or not), so
