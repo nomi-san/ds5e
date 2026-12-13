@@ -1,13 +1,18 @@
 // The DualSense the board presents on USB1. MIT License.
 //
-// M1 stand-in: descriptors come from a local capture (generated/ds5_capture.h, gitignored and made
-// by .local/probes/gen_ds5_capture.py), input reports are neutral and feature reports are not
-// answered. From M3 on, the attached controller supplies the descriptors and answers every request.
+// Descriptors come from a local capture (generated/ds5_capture.h, gitignored and made by
+// .local/probes/gen_ds5_capture.py), which equals what the attached pad reports. With the pad on the
+// host port (auth_pad.cpp) the board is a proxy for it: the host's HID class requests go to the pad
+// and its answers come back, the pad's input reports go to the host and the host's output reports
+// to the pad. Without the pad, input reports are neutral and feature reports are not answered. The
+// console's audio stays local for now: dropped on the way in, silence on the way out.
 #include "ds5_mirror.h"
 
 #include <Arduino.h>
 #include <string.h>
 
+#include "auth_pad.h"
+#include "console.h"
 #include "usb_device.h"
 
 #if __has_include("generated/ds5_capture.h")
@@ -58,6 +63,93 @@ uint8_t  seq;
 uint16_t counter;
 volatile bool     reboot_requested;
 volatile uint32_t reboot_requested_ms;
+
+// Report sizes in bytes, the ID byte included, by type (1 input, 2 output, 3 feature) and ID, from the
+// report descriptor. The pad answers a longer request with the report alone, and the USB library does
+// not say how much an IN data stage moved, so requests to the pad ask for exactly this much.
+struct ReportSize {
+    uint8_t  type;
+    uint8_t  id;
+    uint16_t bytes;
+};
+ReportSize report_sizes[48];
+size_t     report_size_count;
+
+void add_report_bits(uint8_t type, uint8_t id, uint32_t bits)
+{
+    for (size_t i = 0; i < report_size_count; ++i) {
+        if (report_sizes[i].type == type && report_sizes[i].id == id) {
+            report_sizes[i].bytes = static_cast<uint16_t>(report_sizes[i].bytes + bits);  // bits for now
+            return;
+        }
+    }
+    if (report_size_count < sizeof report_sizes / sizeof report_sizes[0])
+        report_sizes[report_size_count++] = ReportSize{type, id, static_cast<uint16_t>(bits)};
+}
+
+void parse_report_sizes(const uint8_t* d, size_t n)
+{
+    uint32_t size_bits = 0, count = 0;
+    uint8_t id = 0;
+    for (size_t i = 0; i < n;) {
+        const uint8_t prefix = d[i];
+        if (prefix == 0xFE) {  // long item
+            if (i + 1 >= n) break;
+            i += 3u + d[i + 1];
+            continue;
+        }
+        const size_t len = (prefix & 3) == 3 ? 4 : (prefix & 3);
+        if (i + 1 + len > n) break;
+        uint32_t value = 0;
+        for (size_t k = 0; k < len; ++k) value |= static_cast<uint32_t>(d[i + 1 + k]) << (8 * k);
+        switch (prefix & 0xFC) {
+        case 0x74: size_bits = value; break;                      // Report Size
+        case 0x94: count = value; break;                          // Report Count
+        case 0x84: id = static_cast<uint8_t>(value); break;       // Report ID
+        case 0x80: add_report_bits(1, id, size_bits * count); break;  // Input
+        case 0x90: add_report_bits(2, id, size_bits * count); break;  // Output
+        case 0xB0: add_report_bits(3, id, size_bits * count); break;  // Feature
+        }
+        i += 1 + len;
+    }
+    for (size_t i = 0; i < report_size_count; ++i) {
+        ReportSize& r = report_sizes[i];
+        r.bytes = static_cast<uint16_t>((r.bytes + 7) / 8 + (r.id ? 1 : 0));
+    }
+}
+
+uint16_t report_bytes(uint8_t type, uint8_t id)
+{
+    for (size_t i = 0; i < report_size_count; ++i)
+        if (report_sizes[i].type == type && report_sizes[i].id == id) return report_sizes[i].bytes;
+    return 0;
+}
+
+// One forwarded request at a time, as endpoint 0 itself has one. The USB1 interrupt fills `fwd`
+// (with the OUT data of a write) and sets `waiting`; loop() runs it on the pad and ends the host's
+// deferred request with the pad's answer.
+struct Forward {
+    volatile bool waiting = false;
+    uint32_t      token = 0;
+    usbdev::Setup setup{};
+    uint16_t      ask = 0;  // wLength sent to the pad
+    uint16_t      out_length = 0;
+    uint8_t       out[auth_pad::kMaxControl];
+};
+Forward       fwd;
+bool          fwd_running = false;
+uint32_t      run_token = 0;
+usbdev::Setup run_setup{};
+uint16_t      run_ask = 0;
+uint32_t      run_started_us = 0;
+uint8_t       run_out[auth_pad::kMaxControl];
+uint32_t      forwarded = 0;
+
+// The host's latest output report for the pad, sent from loop().
+uint8_t           pending_output[kReportSize];
+volatile uint16_t pending_output_length;
+volatile bool     pending_output_ready;
+uint32_t          outputs_dropped;
 
 // A neutral input report 0x01 whose counters and timestamps advance like the controller's
 // (layout verified by the P1 probes).
@@ -166,9 +258,34 @@ bool descriptor(const Setup& s, ControlReply& r)
     return false;
 }
 
+// Takes a HID class request for the pad: deferred until loop() has its answer.
+bool forward(const Setup& s, ControlReply& r)
+{
+    if (!auth_pad::present() || s.wLength > auth_pad::kMaxControl) return false;
+    uint16_t ask = s.wLength;
+    if (s.bRequest == 0x01 && (s.bmRequestType & 0x80)) {  // GET_REPORT: the report's own size at most
+        const uint16_t size = report_bytes(static_cast<uint8_t>(s.wValue >> 8), s.wValue & 0xFF);
+        if (size && size < ask) ask = size;
+    }
+    fwd.setup = s;
+    fwd.token = usbdev::control_token();
+    fwd.ask = ask;
+    fwd.out_length = 0;
+    if (!(s.bmRequestType & 0x80) && s.wLength) {  // the data stage first, then waiting
+        r.kind = ControlReply::Out;
+        r.length = s.wLength;
+        r.defer_status = true;
+    } else {
+        r.kind = ControlReply::Defer;
+        fwd.waiting = true;
+    }
+    return true;
+}
+
 bool hid(const Setup& s, ControlReply& r)
 {
     if ((s.bmRequestType & 0x7F) != 0x21 || (s.wIndex & 0xFF) != kHidInterface) return false;
+    if (forward(s, r)) return true;
     static uint8_t one[1];
     switch (s.bRequest) {
     case 0x01: {  // GET_REPORT: input only for now; feature reports come from the pad (M3)
@@ -233,15 +350,33 @@ void control(const Setup& s, ControlReply& r)
 
 void control_out(const Setup& s, const uint8_t* data, uint16_t length)
 {
+    // A forwarded write: always on to service_forward(), which stalls it if the pad is gone by now.
+    if (fwd.token == usbdev::control_token() && fwd.setup.bRequest == s.bRequest && fwd.setup.wValue == s.wValue &&
+        !(s.bmRequestType & 0x80) && (s.wIndex & 0xFF) == kHidInterface) {
+        const uint16_t n = length < sizeof fwd.out ? length : sizeof fwd.out;
+        memcpy(fwd.out, data, n);
+        fwd.out_length = n;
+        fwd.ask = n;
+        fwd.waiting = true;
+        return;
+    }
     uint32_t head = 0;
     memcpy(&head, data, length < 4 ? length : 4);
     usbdev::log_event(usbdev::EvControlOut, s.bRequest, s.wValue, head);
 }
 
+// The pad's newest input report when it is there, else a neutral one.
+void next_input(uint8_t* buffer)
+{
+    size_t length = 0;
+    if (auth_pad::present() && auth_pad::latest_input(buffer, length) && length == kReportSize) return;
+    compose(buffer);
+}
+
 void input_done(usbdev::Transfer* t)
 {
     uint8_t* buffer = reinterpret_cast<uint8_t*>(t->param);
-    compose(buffer);
+    next_input(buffer);
     usbdev::prepare(t, buffer, kReportSize, t->param);
     usbdev::transmit(kEpInput, t);
     ++reports_sent;
@@ -250,9 +385,16 @@ void input_done(usbdev::Transfer* t)
 void output_done(usbdev::Transfer* t)
 {
     const uint32_t n = kReportSize - usbdev::remaining(t);
-    uint32_t head = 0;
-    memcpy(&head, output_report, 4);
-    usbdev::log_event(usbdev::EvOutputReport, output_report[0], static_cast<uint16_t>(n), head);
+    if (auth_pad::present()) {  // for the pad, sent from loop(); the newest wins
+        if (pending_output_ready) ++outputs_dropped;
+        memcpy(pending_output, output_report, n);
+        pending_output_length = static_cast<uint16_t>(n);
+        pending_output_ready = true;
+    } else {
+        uint32_t head = 0;
+        memcpy(&head, output_report, 4);
+        usbdev::log_event(usbdev::EvOutputReport, output_report[0], static_cast<uint16_t>(n), head);
+    }
     usbdev::prepare(t, output_report, kReportSize);
     usbdev::receive(kEpOutput, t);
 }
@@ -277,7 +419,7 @@ void configured(uint8_t configuration)
     usbdev::configure_out(kEpOutput, usbdev::Type::Interrupt, kReportSize, output_done);
     usbdev::configure_in(kEpInput, usbdev::Type::Interrupt, kReportSize, input_done);
     for (int i = 0; i < 2; ++i) {  // two reports queued: one sent, one ready
-        compose(input_report[i]);
+        next_input(input_report[i]);
         usbdev::prepare(&input_xfer[i], input_report[i], kReportSize,
                         reinterpret_cast<uint32_t>(input_report[i]));
         usbdev::transmit(kEpInput, &input_xfer[i]);
@@ -306,6 +448,68 @@ void alternate(uint8_t interface, uint8_t alt)
     }
 }
 
+// From loop(): starts a waiting request on the pad, or ends the running one with its answer.
+void service_forward()
+{
+    if (!fwd_running) {
+        NVIC_DISABLE_IRQ(IRQ_USB1);
+        const bool ready = fwd.waiting;
+        if (ready) {
+            fwd.waiting = false;
+            run_token = fwd.token;
+            run_setup = fwd.setup;
+            run_ask = fwd.ask;
+            memcpy(run_out, fwd.out, fwd.out_length);
+        }
+        NVIC_ENABLE_IRQ(IRQ_USB1);
+        if (!ready) return;
+        auth_pad::Setup p;
+        p.bmRequestType = run_setup.bmRequestType;
+        p.bRequest = run_setup.bRequest;
+        p.wValue = run_setup.wValue;
+        p.wIndex = run_setup.wIndex;
+        p.wLength = run_ask;
+        run_started_us = micros();
+        if (auth_pad::start_control(p, run_out)) {
+            fwd_running = true;
+            return;
+        }
+        const bool open = usbdev::stall_control(run_token);
+        console::log("proxy: %02X %02X %04X %04X %u: pad busy or gone, stalled%s", run_setup.bmRequestType,
+                     run_setup.bRequest, run_setup.wValue, run_setup.wIndex, run_setup.wLength,
+                     open ? "" : " (host moved on)");
+        return;
+    }
+    const uint8_t* data = nullptr;
+    uint16_t length = 0;
+    const auth_pad::Status st = auth_pad::control_status(data, length);
+    if (st == auth_pad::Status::Pending) return;
+    fwd_running = false;
+    const uint32_t us = micros() - run_started_us;
+    const bool in = run_setup.bmRequestType & 0x80;
+    const bool ok = st == auth_pad::Status::Done;
+    bool open;
+    if (!ok) open = usbdev::stall_control(run_token);
+    else if (in) open = usbdev::complete_in(run_token, data, length);
+    else open = usbdev::complete_status(run_token);
+    ++forwarded;
+    console::log("proxy: %02X %02X %04X %04X %u: %s %u bytes in %lu us%s", run_setup.bmRequestType,
+                 run_setup.bRequest, run_setup.wValue, run_setup.wIndex, run_setup.wLength,
+                 ok ? (in ? "in" : "out") : "STALL", ok ? run_ask : 0u, static_cast<unsigned long>(us),
+                 open ? "" : " (host moved on)");
+}
+
+void service_output()
+{
+    if (!pending_output_ready) return;
+    uint8_t report[kReportSize];
+    NVIC_DISABLE_IRQ(IRQ_USB1);
+    const uint16_t n = pending_output_length;
+    memcpy(report, pending_output, n);
+    NVIC_ENABLE_IRQ(IRQ_USB1);
+    if (auth_pad::send_output(report, n)) pending_output_ready = false;  // else again next time
+}
+
 #endif  // DS5E_HAVE_CAPTURE
 
 }  // namespace
@@ -313,6 +517,7 @@ void alternate(uint8_t interface, uint8_t alt)
 bool begin()
 {
 #if DS5E_HAVE_CAPTURE
+    parse_report_sizes(ds5_capture_report, sizeof ds5_capture_report);
     usbdev::Callbacks callbacks{};
     callbacks.control = control;
     callbacks.control_out = control_out;
@@ -330,6 +535,8 @@ void poll()
 #if DS5E_HAVE_CAPTURE
     // Let the status stage of the debug request finish before the bootloader takes USB1.
     if (reboot_requested && millis() - reboot_requested_ms >= 50) usbdev::reboot_to_bootloader();
+    service_forward();
+    service_output();
 #endif
     // LED: blinking about twice a second while the host reads input reports, a short flash every
     // two seconds otherwise.
