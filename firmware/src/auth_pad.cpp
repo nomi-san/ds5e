@@ -271,6 +271,16 @@ void poll()
     }
 }
 
+void stop()
+{
+    USB2_USBCMD &= ~USB_USBCMD_RS;
+    const uint32_t start = micros();
+    while (!(USB2_USBSTS & USB_USBSTS_HCH) && micros() - start < 2000) {
+    }
+    USB2_USBCMD = USB_USBCMD_RST;
+    GPIO8_DR_CLEAR = kHostPower;
+}
+
 bool present() { return driver.shared.claimed; }
 
 bool high_speed() { return driver.shared.high_speed; }

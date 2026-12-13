@@ -455,9 +455,12 @@ void receive(uint8_t ep, Transfer* t)
 
 uint32_t remaining(const Transfer* t) { return (t->token >> 16) & 0x7FFF; }
 
+__attribute__((weak)) void before_reset() {}
+
 void reboot_to_bootloader()
 {
     __disable_irq();
+    before_reset();
     if (!(HW_OCOTP_CFG5 & 0x02)) {
         asm volatile("bkpt #251");  // the bootloader chip takes over (HalfKay)
     }

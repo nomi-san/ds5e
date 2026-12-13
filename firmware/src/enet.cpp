@@ -376,6 +376,15 @@ bool poll_phy(uint32_t now_us)
 
 }  // namespace
 
+void stop()
+{
+    if (step == Step::Off) return;  // never clocked: its registers must not be touched
+    ENET_EIMR = 0;
+    ENET_ECR = ENET_ECR_RESET;
+    GPIO7_DR_CLEAR = kPhyReset | kPhyPower;
+    step = Step::Off;
+}
+
 void begin(const uint8_t mac[6])
 {
     memcpy(own_mac, mac, sizeof own_mac);

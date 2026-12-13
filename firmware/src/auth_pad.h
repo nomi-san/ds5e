@@ -37,6 +37,9 @@ void begin();
 // From loop(): the library's tasks, timeouts, and log lines when the pad comes or goes.
 void poll();
 
+// Halts the host controller and switches the host port's 5 V off: for a reset, with interrupts off.
+void stop();
+
 bool present();     // enumerated, configured and claimed
 bool high_speed();  // at 480 Mbit/s
 

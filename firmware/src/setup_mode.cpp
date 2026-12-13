@@ -220,6 +220,8 @@ void poll()
             if (action == ds5e::SetupBoard::Action::Reboot) {
                 console::log("setup: restart");
                 console::flush();
+                __disable_irq();
+                usbdev::before_reset();
                 SCB_AIRCR = 0x05FA0004;
                 while (true) {}
             }

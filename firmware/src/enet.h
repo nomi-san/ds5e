@@ -49,6 +49,7 @@ enum class State : uint8_t { Off, Starting, NoPhy, Running };
 
 // Starts the clocks and the PHY's power-up, which poll() continues; mac: the address to receive on.
 void begin(const uint8_t mac[6]);
+void stop();  // the MAC and its DMA reset, the PHY held in reset and powered down
 
 // From loop(): PHY bring-up, link polling, counters, and the MAC's (re)start. True when the link
 // changed; link() tells how.

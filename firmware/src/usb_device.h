@@ -65,6 +65,10 @@ void receive(uint8_t ep, Transfer* t);   // host to device
 uint32_t remaining(const Transfer* t);   // bytes a completed transfer did not move
 
 [[noreturn]] void reboot_to_bootloader();
+// Called with interrupts off right before the board resets itself (into the bootloader or not), so
+// that what writes to memory on its own (Ethernet and USB host DMA) has stopped when the next program
+// starts. Empty unless the program defines it.
+void before_reset();
 
 // Events recorded in interrupt context, drained from loop() for the debug console.
 enum EventKind : uint8_t {

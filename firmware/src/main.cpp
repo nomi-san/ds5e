@@ -146,6 +146,12 @@ void protocol_self_test()
 
 }  // namespace
 
+void usbdev::before_reset()
+{
+    enet::stop();
+    auth_pad::stop();
+}
+
 void setup()
 {
     pinMode(LED_BUILTIN, OUTPUT);
