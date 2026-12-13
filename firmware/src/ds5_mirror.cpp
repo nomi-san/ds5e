@@ -3,15 +3,17 @@
 // Descriptors come from a local capture (generated/ds5_capture.h, gitignored and made by
 // .local/probes/gen_ds5_capture.py), which equals what the attached pad reports. With the pad on the
 // host port (auth_pad.cpp) the board is a proxy for it: the host's HID and audio class requests go
-// to the pad and its answers come back, the pad's input reports go to the host and the host's output
-// reports to the pad. Without the pad, input reports are neutral and feature reports are not
-// answered. The console's audio streams stay local for now: dropped on the way in, silence on the
-// way out.
+// to the pad and its answers come back, the pad's input reports go to the host, the host's output
+// reports and its speaker stream (speaker and haptics, audio_relay.cpp) to the pad, whose speaker
+// interface follows the host's alternate setting. Without the pad, input reports are neutral,
+// feature reports are not answered and the speaker stream is dropped. The microphone stays local:
+// silence.
 #include "ds5_mirror.h"
 
 #include <Arduino.h>
 #include <string.h>
 
+#include "audio_relay.h"
 #include "auth_pad.h"
 #include "console.h"
 #include "usb_device.h"
@@ -55,8 +57,13 @@ uint8_t input_report[kReportSize] __attribute__((aligned(32)));
 usbdev::Transfer input_xfer;
 uint8_t output_report[kReportSize] __attribute__((aligned(32)));
 usbdev::Transfer output_xfer;
-uint8_t speaker_buffer[2][kSpeakerPacket] __attribute__((aligned(32)));
-usbdev::Transfer speaker_xfer[2];
+// Isochronous packets the controller can take before the interrupt hands them on: the host sends
+// one a millisecond and loses any that finds none queued.
+constexpr int kSpeakerTransfers = 4;
+uint8_t speaker_buffer[kSpeakerTransfers][kSpeakerPacket] __attribute__((aligned(32)));
+usbdev::Transfer speaker_xfer[kSpeakerTransfers];
+volatile uint32_t speaker_errors;     // packets the controller flagged
+volatile uint8_t  host_speaker_alt;   // the host's alternate setting of the speaker interface
 uint8_t mic_silence[kMicBytesPerMs] __attribute__((aligned(32)));
 usbdev::Transfer mic_xfer[2];
 
@@ -464,9 +471,16 @@ void output_done(usbdev::Transfer* t)
     usbdev::receive(kEpOutput, t);
 }
 
-void speaker_done(usbdev::Transfer* t)  // the console's audio is not needed: drop it
+void speaker_done(usbdev::Transfer* t)  // one packet of the host's speaker stream: on to the pad
 {
-    usbdev::prepare(t, reinterpret_cast<void*>(t->param), kSpeakerPacket, t->param);
+    constexpr uint32_t kTransferErrors = 0x68;  // halted, data buffer error, transaction error
+    const uint8_t* data = reinterpret_cast<const uint8_t*>(t->param);
+    if (t->token & kTransferErrors) {
+        ++speaker_errors;
+    } else {
+        audio_relay::push(data, kSpeakerPacket - usbdev::remaining(t));
+    }
+    usbdev::prepare(t, data, kSpeakerPacket, t->param);
     usbdev::receive(kEpSpeaker, t);
 }
 
@@ -478,6 +492,7 @@ void mic_done(usbdev::Transfer* t)
 
 void configured(uint8_t configuration)
 {
+    host_speaker_alt = 0;  // a (re)configuration puts every interface at alternate setting 0
     if (configuration == 0) return;
     usbdev::configure_out(kEpSpeaker, usbdev::Type::Isochronous, kSpeakerPacket, speaker_done);
     usbdev::configure_in(kEpMic, usbdev::Type::Isochronous, kMicPacket, mic_done);
@@ -493,9 +508,10 @@ void configured(uint8_t configuration)
 void alternate(uint8_t interface, uint8_t alt)
 {
     if (interface == kSpeakerInterface) {
+        host_speaker_alt = alt;  // service_speaker() gives the pad the same
         usbdev::flush_out(kEpSpeaker);
         if (alt != 1) return;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < kSpeakerTransfers; ++i) {
             usbdev::prepare(&speaker_xfer[i], speaker_buffer[i], kSpeakerPacket,
                             reinterpret_cast<uint32_t>(speaker_buffer[i]));
             usbdev::receive(kEpSpeaker, &speaker_xfer[i]);
@@ -510,10 +526,59 @@ void alternate(uint8_t interface, uint8_t alt)
     }
 }
 
+// The board's own requests on the pad's endpoint 0, between the host's: the speaker interface's
+// alternate setting, which follows the host's (or a test tone's).
+bool     board_running;
+bool     board_waiting;
+uint8_t  board_alt;
+uint32_t board_started_us;
+uint32_t board_failed_ms;
+bool     board_failed;
+uint8_t  pad_speaker_alt;   // what the pad has; a newly claimed pad starts at 0
+uint32_t pad_claims_seen;
+
+bool service_board_request()
+{
+    if (!board_running) {
+        if (!board_waiting) return false;
+        board_waiting = false;
+        auth_pad::Setup p;
+        p.bmRequestType = 0x01;  // standard, to an interface
+        p.bRequest = 0x0B;       // SET_INTERFACE
+        p.wValue = board_alt;
+        p.wIndex = auth_pad::speaker_interface();
+        p.wLength = 0;
+        board_started_us = micros();
+        if (!auth_pad::start_control(p)) {
+            board_failed = true;
+            board_failed_ms = millis();
+            return false;
+        }
+        board_running = true;
+        return true;
+    }
+    const uint8_t* data = nullptr;
+    uint16_t length = 0;
+    const auth_pad::Status st = auth_pad::control_status(data, length);
+    if (st == auth_pad::Status::Pending) return true;
+    board_running = false;
+    const bool ok = st == auth_pad::Status::Done;
+    pad_speaker_alt = ok ? board_alt : 0xFF;
+    board_failed = !ok;
+    board_failed_ms = millis();
+    console::log("audio: pad interface %u alt %u: %s in %lu us", auth_pad::speaker_interface(), board_alt,
+                 ok ? "done" : "FAILED", static_cast<unsigned long>(micros() - board_started_us));
+    return false;
+}
+
 // From loop(): starts a waiting request on the pad, or ends the running one with its answer.
 void service_forward()
 {
     if (!fwd_running) {
+        if (board_running) {  // the host's next request waits for the board's to end
+            service_board_request();
+            return;
+        }
         NVIC_DISABLE_IRQ(IRQ_USB1);
         const bool ready = fwd.waiting;
         if (ready) {
@@ -524,7 +589,10 @@ void service_forward()
             memcpy(run_out, fwd.out, fwd.out_length);
         }
         NVIC_ENABLE_IRQ(IRQ_USB1);
-        if (!ready) return;
+        if (!ready) {
+            service_board_request();  // the board's turn
+            return;
+        }
         auth_pad::Setup p;
         p.bmRequestType = run_setup.bmRequestType;
         p.bRequest = run_setup.bRequest;
@@ -561,6 +629,27 @@ void service_forward()
                  open ? "" : " (host moved on)");
 }
 
+// The pad's speaker interface follows the host's alternate setting, or a test tone's need; the relay
+// runs while the pad's is at 1.
+void service_speaker()
+{
+    const uint32_t claims = auth_pad::claims();
+    if (claims != pad_claims_seen) {  // a newly claimed pad has every interface at alternate setting 0
+        pad_claims_seen = claims;
+        pad_speaker_alt = 0;
+        board_failed = false;
+    }
+    const bool usable = auth_pad::present() && auth_pad::speaker_interface() != 0xFF;
+    const bool host_on = usbdev::configuration() && host_speaker_alt == 1;
+    const uint8_t want = host_on || audio_relay::wants_stream() ? 1 : 0;
+    const bool on = usable && want == 1 && pad_speaker_alt == 1 && auth_pad::speaker_ready();
+    if (audio_relay::set_output(on)) console::log("audio: relay to the pad %s", on ? "on" : "off");
+    if (!usable || pad_speaker_alt == want || board_running || board_waiting) return;
+    if (board_failed && millis() - board_failed_ms < 1000) return;  // a failed request again a second later
+    board_alt = want;
+    board_waiting = true;
+}
+
 void service_output()
 {
     if (!pending_output_ready) return;
@@ -582,12 +671,12 @@ void log_relay()
     const bool news = waits != logged_waits || skips != logged_skips || inj != logged_injected;
     if (!(news && now - logged_ms >= 1000) && now - logged_ms < 60000) return;
     console::log("mirror: %lu inputs sent, %lu waits, %lu skipped, %lu injected; %lu outputs, %lu to pad, "
-                 "%lu dropped",
+                 "%lu dropped; %lu speaker errors",
                  static_cast<unsigned long>(reports_sent), static_cast<unsigned long>(waits),
                  static_cast<unsigned long>(skips), static_cast<unsigned long>(inj),
                  static_cast<unsigned long>(outputs_received),
                  static_cast<unsigned long>(auth_pad::output_count()),
-                 static_cast<unsigned long>(outputs_dropped));
+                 static_cast<unsigned long>(outputs_dropped), static_cast<unsigned long>(speaker_errors));
     logged_ms = now;
     logged_waits = waits;
     logged_skips = skips;
@@ -602,6 +691,7 @@ bool begin()
 {
 #if DS5E_HAVE_CAPTURE
     parse_report_sizes(ds5_capture_report, sizeof ds5_capture_report);
+    audio_relay::begin();
     usbdev::Callbacks callbacks{};
     callbacks.control = control;
     callbacks.control_out = control_out;
@@ -622,6 +712,8 @@ void poll()
     if (reboot_requested && millis() - reboot_requested_ms >= 50) usbdev::reboot_to_bootloader();
     service_forward();
     service_output();
+    service_speaker();
+    audio_relay::poll();
     if (!input_queued && !auth_pad::present()) {  // the pad left while the endpoint waited for it
         UsbIrqMask mask;
         feed_input();

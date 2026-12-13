@@ -67,4 +67,49 @@ void set_input_listener(void (*listener)());
 bool send_output(const uint8_t* report, size_t length);
 uint32_t output_count();  // output reports the pad took since it appeared
 
+uint32_t claims();  // how often a pad was claimed: a new count means a pad at its default settings
+
+// The pad's speaker stream: the isochronous OUT endpoint of its audio interface 1, 4 channels of
+// 16-bit samples at 48 kHz, one packet a 1 ms frame (the pad runs at full speed). USBHost_t36 has no
+// isochronous transfers, so the driver adds them: one split-isochronous transfer descriptor (siTD)
+// per entry of the periodic frame list, put ahead of the library's interrupt queue heads once the
+// pad is claimed and taken out again before the library deletes its pipes. Selecting the
+// interface's alternate setting is the caller's job (start_control).
+constexpr size_t kSpeakerPacketMax = 512;  // the largest packet the driver buffers
+
+// The interface that holds the endpoint, 0xFF without one.
+uint8_t speaker_interface();
+// Packets can be queued: a pad with the endpoint is claimed and the descriptors are linked.
+bool speaker_ready();
+// The USB2 frame number (11 bits) and the microframe within it.
+uint32_t frame_now(uint32_t* microframe = nullptr);
+// Puts one packet into the descriptor of `frame`, which must lie 2 to 31 frames ahead of
+// frame_now(). False if not ready, too close or too far, or longer than the endpoint's packets. From
+// the USB1 interrupt, or from loop() with both USB interrupts masked.
+bool speaker_submit(uint32_t frame, const uint8_t* data, size_t length);
+// From loop(): counts the packets whose frames are over.
+void speaker_sweep();
+
+// How the descriptors address the pad. Split: start-split masks and transaction positions, as for a
+// full-speed device behind a transaction translator. Plain: no masks, as NXP's own host stack does
+// for a full-speed device on the root port. Auto starts with Split and moves to Plain if none of
+// the first 16 packets ran.
+enum class SplitMode : uint8_t { Auto = 0, Split = 1, Plain = 2 };
+void set_split_mode(SplitMode mode);
+
+struct SpeakerStats {
+    uint32_t submitted;   // packets handed to the controller
+    uint32_t done;        // ... that it sent without an error
+    uint32_t errors;      // ... that ended with an error bit set
+    uint32_t not_run;     // ... still active after their frame: the controller skipped them
+    uint32_t refused;     // speaker_submit() calls that queued nothing
+    uint8_t  last_error;  // status byte of the last packet with an error
+    uint8_t  mode;        // SplitMode in use (Split or Plain)
+    uint8_t  endpoint;    // 0 without one
+    uint8_t  mode_changes;
+    uint16_t max_packet;
+    uint16_t list_size;   // entries in the periodic frame list
+};
+void speaker_stats(SpeakerStats& stats);
+
 }  // namespace auth_pad

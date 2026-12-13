@@ -34,6 +34,62 @@ struct Shared {
 
 void (*volatile input_listener)() = nullptr;
 
+// Split-isochronous transfer descriptor, EHCI 1.0 section 3.4: seven words for the controller.
+struct alignas(32) Sitd {
+    volatile uint32_t next;      // what the frame-list entry held before: the interrupt queue heads
+    volatile uint32_t endpoint;  // direction (31), TT port (30:24), TT hub (22:16), endpoint (11:8), address
+    volatile uint32_t masks;     // complete-split mask (15:8), start-split mask (7:0)
+    volatile uint32_t state;     // ioc (31), page select (30), total bytes (25:16), status (7:0)
+    volatile uint32_t page0;     // buffer and current offset
+    volatile uint32_t page1;     // next 4 KiB page (31:12), transaction position (4:3), start-split count (2:0)
+    volatile uint32_t back;      // back pointer: unused for OUT
+    uint32_t          frame;     // software: the frame the packet is for
+};
+static_assert(sizeof(Sitd) == 32, "siTD layout");
+
+constexpr uint32_t kMaxFrameList = 32;  // USBHost_t36's default periodic list
+constexpr uint32_t kFrameMask = 0x7FF;  // FRINDEX counts 2048 frames
+constexpr uint32_t kLinkTerminate = 1;
+constexpr uint32_t kLinkSitd = 2u << 1;  // link pointer type 10b
+constexpr uint32_t kSitdActive = 0x80;
+constexpr uint32_t kSitdErrors = 0x7C;   // ERR, data buffer error, babble, transaction error, missed microframe
+constexpr uint32_t kSplitBytes = 188;    // full-speed bytes a start-split carries
+constexpr uint32_t kModeTrial = 16;      // packets that must all fail before Auto leaves a mode
+
+// Masks the USB1 and USB2 interrupts for a scope: the speaker descriptors are filled from the USB1
+// interrupt and taken out from the USB2 one.
+class BothIrqMask {
+public:
+    BothIrqMask() : device_(NVIC_IS_ENABLED(IRQ_USB1)), host_(NVIC_IS_ENABLED(IRQ_USBHS))
+    {
+        NVIC_DISABLE_IRQ(IRQ_USB1);
+        NVIC_DISABLE_IRQ(IRQ_USBHS);
+    }
+    ~BothIrqMask()
+    {
+        if (host_) NVIC_ENABLE_IRQ(IRQ_USBHS);
+        if (device_) NVIC_ENABLE_IRQ(IRQ_USB1);
+    }
+    BothIrqMask(const BothIrqMask&) = delete;
+    BothIrqMask& operator=(const BothIrqMask&) = delete;
+
+private:
+    bool device_;
+    bool host_;
+};
+
+// Entries in the periodic frame list, from USBCMD's frame list size bits (FS_2 and FS_1).
+uint32_t frame_list_entries()
+{
+    const uint32_t cmd = USB2_USBCMD;
+    const uint32_t fs = (cmd >> 2) & 3;
+    return (cmd & USB_USBCMD_FS_2) ? (64u >> fs) : (1024u >> fs);
+}
+
+volatile uint32_t* frame_list() { return reinterpret_cast<volatile uint32_t*>(USB2_PERIODICLISTBASE & 0xFFFFF000u); }
+
+uint32_t frame_age(uint32_t now, uint32_t frame) { return (now - frame) & kFrameMask; }
+
 class PadDriver : public USBDriver {
 public:
     PadDriver()
@@ -77,18 +133,106 @@ public:
     const uint8_t* buffer() const { return buffer_; }
     uint16_t length() const { return static_cast<uint16_t>(setup_.wLength); }
 
+    // The speaker stream. Everything below runs in the USB1 or USB2 interrupt, or in loop() with both
+    // masked (BothIrqMask): the two interrupts share a priority, so neither runs inside the other.
+    volatile uint32_t claims = 0;
+
+    uint8_t speaker_interface() const { return speaker_ep_ ? speaker_interface_ : 0xFF; }
+    bool speaker_ready() const { return linked_ && shared.claimed; }
+
+    bool submit(uint32_t frame, const uint8_t* data, size_t length)
+    {
+        if (!speaker_ready() || length > speaker_max_) {
+            ++stats_.refused;
+            return false;
+        }
+        const uint32_t now = (USB2_FRINDEX >> 3) & kFrameMask;
+        const uint32_t ahead = (frame - now) & kFrameMask;
+        if (ahead < 2 || ahead >= list_size_) {
+            ++stats_.refused;
+            return false;
+        }
+        const uint32_t slot = frame & (list_size_ - 1);
+        account(slot, now);
+        Sitd& t = sitd_[slot];
+        if (t.state & kSitdActive) {  // its last packet is still waiting for its frame: never overwrite
+            ++stats_.refused;
+            return false;
+        }
+        memcpy(sitd_buffer_[slot], data, length);
+        const uint32_t address = reinterpret_cast<uint32_t>(sitd_buffer_[slot]);
+        uint32_t page1 = (address + 4096) & 0xFFFFF000u;
+        if (mode_ == SplitMode::Split) {
+            // OUT data goes out in start-splits of up to 188 bytes, in consecutive microframes; the
+            // transaction position starts at "begin" when there is more than one, else at "all".
+            const uint32_t splits = length ? (length + kSplitBytes - 1) / kSplitBytes : 1;
+            page1 |= (splits > 1 ? (1u << 3) : 0) | splits;
+            t.masks = split_mask_;
+        } else {
+            t.masks = 0;
+        }
+        t.endpoint = endpoint_word_;
+        t.page0 = address;
+        t.page1 = page1;
+        t.back = kLinkTerminate;
+        t.frame = frame;
+        __asm__ volatile("dsb" ::: "memory");
+        t.state = (static_cast<uint32_t>(length) << 16) | kSitdActive;  // last: hands it over
+        pending_[slot] = true;
+        ++stats_.submitted;
+        return true;
+    }
+
+    void sweep()
+    {
+        if (!linked_) return;
+        const uint32_t now = (USB2_FRINDEX >> 3) & kFrameMask;
+        for (uint32_t slot = 0; slot < list_size_; ++slot) account(slot, now);
+    }
+
+    void set_mode(SplitMode m)
+    {
+        requested_mode_ = m;
+        const SplitMode use = m == SplitMode::Auto ? SplitMode::Split : m;
+        if (use != mode_) ++stats_.mode_changes;
+        mode_ = use;
+        mode_ran_ = false;
+        mode_failures_ = 0;
+    }
+
+    void stats(SpeakerStats& s) const
+    {
+        s = stats_;
+        s.mode = static_cast<uint8_t>(mode_);
+        s.endpoint = speaker_ep_;
+        s.max_packet = speaker_max_;
+        s.list_size = static_cast<uint16_t>(list_size_);
+    }
+
 protected:
     bool claim(Device_t* dev, int type, const uint8_t* descriptors, uint32_t len) override
     {
         if (type != 0 || dev->idVendor != kSony || dev->idProduct != kDualSense) return false;
         // The interrupt endpoints (0x84 IN, 0x03 OUT on a DualSense), from the configuration's
-        // descriptors; the library reads bInterval per speed.
+        // descriptors; the library reads bInterval per speed. Also the speaker's isochronous OUT
+        // endpoint (0x01 in interface 1's alternate setting 1).
         uint8_t endpoint = 0, out_endpoint = 0;
         uint8_t interval = 0, out_interval = 0;
         uint16_t size = 0, out_size = 0;
+        uint8_t interface = 0xFF;
+        speaker_ep_ = 0;
         for (const uint8_t* p = descriptors; p + 2 <= descriptors + len && p[0] >= 2; p += p[0]) {
-            if (p[1] != 5 || p[0] < 7 || (p[3] & 0x03) != 3) continue;
+            if (p[1] == 4 && p[0] >= 9) interface = p[2];
+            if (p[1] != 5 || p[0] < 7) continue;
             const uint16_t packet = static_cast<uint16_t>(p[4] | p[5] << 8);
+            if ((p[3] & 0x03) == 1 && !(p[2] & 0x80) && !speaker_ep_) {
+                speaker_ep_ = p[2] & 0x0F;
+                speaker_max_ = packet & 0x7FF;
+                speaker_interval_ = p[6];
+                speaker_interface_ = interface;
+                continue;
+            }
+            if ((p[3] & 0x03) != 3) continue;
             if ((p[2] & 0x80) && !endpoint) {
                 endpoint = p[2] & 0x0F;
                 size = packet;
@@ -117,6 +261,8 @@ protected:
         shared.claimed_ms = millis();
         shared.claimed = true;
         queue_Data_Transfer(in_pipe_, in_buffer_, in_size_, this);
+        link_speaker(dev);  // after new_Pipe() put the interrupt queue heads into the frame list
+        claims = claims + 1;
         return true;
     }
 
@@ -131,6 +277,9 @@ protected:
 
     void disconnect() override
     {
+        // The library deletes the pipes after this returns, walking each frame-list entry as a chain
+        // of queue heads: the descriptors leave the list first.
+        unlink_speaker();
         shared.gone_ms = millis();
         shared.gone_inputs = shared.inputs;
         shared.gone_portsc = USB2_PORTSC1;
@@ -170,6 +319,106 @@ private:
         if (in_pipe_) queue_Data_Transfer(in_pipe_, in_buffer_, in_size_, this);
         if (input_listener) input_listener();
     }
+
+    // One inactive descriptor at the head of every frame-list entry, each linking on to what the
+    // entry held. The library adds no periodic pipe while they are in: it only does for a newly
+    // claimed device, and the single root port has none other than this pad.
+    void link_speaker(const Device_t* dev)
+    {
+        linked_ = false;
+        if (!speaker_ep_) return;
+        const uint32_t entries = frame_list_entries();
+        if (speaker_interval_ != 1 || speaker_max_ > kSpeakerPacketMax || entries > kMaxFrameList ||
+            (entries & (entries - 1)) || dev->speed == 2) {
+            ++stats_.refused;  // not the one-packet-a-frame, full-speed stream this is written for
+            return;
+        }
+        endpoint_word_ = (static_cast<uint32_t>(dev->hub_port & 0x7F) << 24) |
+                         (static_cast<uint32_t>(dev->hub_address & 0x7F) << 16) |
+                         (static_cast<uint32_t>(speaker_ep_) << 8) | (dev->address & 0x7F);
+        // Start-splits in microframes 1 to 3: after the interrupt endpoints' start-splits, which the
+        // library puts in microframe 0 when nothing else is scheduled, and early enough for the
+        // full-speed transaction to end well inside the frame.
+        const uint32_t splits = (speaker_max_ + kSplitBytes - 1) / kSplitBytes;
+        split_mask_ = ((1u << splits) - 1) << (splits <= 5 ? 1 : 0);
+        list_size_ = entries;
+        volatile uint32_t* list = frame_list();
+        for (uint32_t i = 0; i < entries; ++i) {
+            Sitd& t = sitd_[i];
+            t.state = 0;
+            t.endpoint = endpoint_word_;
+            t.masks = 0;
+            t.back = kLinkTerminate;
+            pending_[i] = false;
+            if ((list[i] & ~0x1Fu) == reinterpret_cast<uint32_t>(&t)) continue;  // still in: never a loop
+            t.next = list[i];
+            __asm__ volatile("dsb" ::: "memory");
+            list[i] = reinterpret_cast<uint32_t>(&t) | kLinkSitd;
+        }
+        linked_ = true;
+    }
+
+    void unlink_speaker()
+    {
+        if (!linked_) return;
+        linked_ = false;
+        volatile uint32_t* list = frame_list();
+        for (uint32_t i = 0; i < list_size_; ++i) {
+            Sitd& t = sitd_[i];
+            t.state = 0;
+            if ((list[i] & ~0x1Fu) == reinterpret_cast<uint32_t>(&t)) list[i] = t.next;
+            pending_[i] = false;
+        }
+    }
+
+    // Counts the outcome of the slot's packet once its frame is over.
+    void account(uint32_t slot, uint32_t now)
+    {
+        if (!pending_[slot]) return;
+        Sitd& t = sitd_[slot];
+        const uint32_t state = t.state;
+        bool clean = false;
+        if (state & kSitdActive) {
+            const uint32_t age = frame_age(now, t.frame);
+            if (age < 2 || age >= 1024) return;  // its frame is not over yet
+            t.state = 0;  // the controller skipped it: keep it from running a list's length late
+            ++stats_.not_run;
+        } else if (state & kSitdErrors) {
+            ++stats_.errors;
+            stats_.last_error = static_cast<uint8_t>(state);
+        } else {
+            ++stats_.done;
+            clean = true;
+        }
+        pending_[slot] = false;
+        // Auto keeps the first mode a packet went out cleanly in; until then each 16 failures in a row
+        // (skipped or with an error) try the other.
+        if (clean) {
+            mode_ran_ = true;
+        } else if (requested_mode_ == SplitMode::Auto && !mode_ran_ && ++mode_failures_ >= kModeTrial) {
+            mode_ = mode_ == SplitMode::Split ? SplitMode::Plain : SplitMode::Split;
+            mode_failures_ = 0;
+            ++stats_.mode_changes;
+        }
+    }
+
+    bool         linked_ = false;
+    uint8_t      speaker_ep_ = 0;
+    uint8_t      speaker_interface_ = 0xFF;
+    uint8_t      speaker_interval_ = 0;
+    uint16_t     speaker_max_ = 0;
+    uint32_t     endpoint_word_ = 0;
+    uint32_t     split_mask_ = 0;
+    uint32_t     list_size_ = 0;
+    SplitMode    requested_mode_ = SplitMode::Auto;
+    SplitMode    mode_ = SplitMode::Split;
+    bool         mode_ran_ = false;  // a packet ran in the current mode
+    uint32_t     mode_failures_ = 0;
+    SpeakerStats stats_ = {};
+    bool         pending_[kMaxFrameList] = {};
+    Sitd         sitd_[kMaxFrameList];
+    // 512-byte slots never cross a 4 KiB page, so the second page pointer is never used.
+    uint8_t      sitd_buffer_[kMaxFrameList][kSpeakerPacketMax] __attribute__((aligned(512)));
 
     // Enumeration takes one pipe from this pool for the device's endpoint 0, the driver two.
     Pipe_t        pipes_[4] __attribute__((aligned(32)));
@@ -383,5 +632,38 @@ bool newer_input(uint32_t& last, uint8_t report[kInputSize], size_t& length, uin
 }
 
 void set_input_listener(void (*listener)()) { input_listener = listener; }
+
+uint32_t claims() { return driver.claims; }
+
+uint8_t speaker_interface() { return driver.speaker_interface(); }
+
+bool speaker_ready() { return driver.speaker_ready(); }
+
+uint32_t frame_now(uint32_t* microframe)
+{
+    const uint32_t index = USB2_FRINDEX;
+    if (microframe) *microframe = index & 7;
+    return (index >> 3) & kFrameMask;
+}
+
+bool speaker_submit(uint32_t frame, const uint8_t* data, size_t length) { return driver.submit(frame, data, length); }
+
+void speaker_sweep()
+{
+    BothIrqMask mask;
+    driver.sweep();
+}
+
+void set_split_mode(SplitMode mode)
+{
+    BothIrqMask mask;
+    driver.set_mode(mode);
+}
+
+void speaker_stats(SpeakerStats& stats)
+{
+    BothIrqMask mask;
+    driver.stats(stats);
+}
 
 }  // namespace auth_pad
