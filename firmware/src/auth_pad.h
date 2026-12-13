@@ -43,8 +43,8 @@ void stop();
 bool present();     // enumerated, configured and claimed
 bool high_speed();  // at 480 Mbit/s
 
-// Starts a control transfer; false while another runs, without a pad, or past kMaxControl. `out`
-// holds wLength bytes for a host-to-device request.
+// Starts a control transfer; false while another runs or its result was not yet taken, without a
+// pad, or past kMaxControl. `out` holds wLength bytes for a host-to-device request.
 bool start_control(const Setup& setup, const uint8_t* out = nullptr);
 
 // Pending while it runs; Done or Failed once it ended, after which the status is Idle again. For a

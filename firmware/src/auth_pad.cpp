@@ -46,7 +46,8 @@ public:
     bool start(const Setup& s, const uint8_t* out)
     {
         const bool to_device = !(s.bmRequestType & 0x80);
-        if (!shared.claimed || !device || shared.control == Status::Pending || s.wLength > kMaxControl ||
+        // Only once the last result was taken (control_status), so that no caller gets another's.
+        if (!shared.claimed || !device || shared.control != Status::Idle || s.wLength > kMaxControl ||
             (to_device && s.wLength && !out))
             return false;
         mk_setup(setup_, s.bmRequestType, s.bRequest, s.wValue, s.wIndex, s.wLength);
