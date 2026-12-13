@@ -9,6 +9,7 @@
 
 #include "auth_pad.h"
 #include "console.h"
+#include "ds5_mirror.h"
 #include "enet.h"
 
 namespace network {
@@ -110,7 +111,7 @@ void serve_pad(uint32_t now_us)
     const uint8_t* d = datagram.data;
     const size_t n = datagram.length;
     const uint8_t kind = n ? d[0] : '?';
-    if (!auth_pad::present() && (kind == 'I' || kind == 'C')) {
+    if (!auth_pad::present() && kind != '?' && strchr("ICDKO", kind)) {
         answer_pad(datagram.from, kind, kPadAbsent, nullptr, 0, now_us);
         return;
     }
@@ -144,6 +145,16 @@ void serve_pad(uint32_t now_us)
             pad_request_in = in;
             pad_requester = datagram.from;
         }
+        return;
+    }
+    if ((kind == 'D' || kind == 'K') && n == 1) {  // a relay fault on purpose, for tests
+        ds5::inject_input(static_cast<char>(kind));
+        answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
+        return;
+    }
+    if (kind == 'O' && n == 5) {  // the left stick at x, y for a while, in the relayed reports
+        ds5::overlay_stick(d[1], d[2], static_cast<uint16_t>(d[3] | d[4] << 8));
+        answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
         return;
     }
     answer_pad(datagram.from, kind, kPadBadRequest, nullptr, 0, now_us);

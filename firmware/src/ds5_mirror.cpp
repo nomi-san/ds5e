@@ -161,6 +161,11 @@ volatile bool     input_queued;
 uint32_t          input_last;      // the pad's input_count() of the last report queued
 volatile uint32_t inputs_waited;   // polls that left the endpoint waiting for the pad
 volatile uint32_t inputs_skipped;  // pad reports a newer one replaced before they went out
+volatile char     inject;          // development: 'D' repeats one report, 'K' leaves one out
+volatile uint32_t injected;
+volatile uint32_t overlay_until;   // development: millis() until which the left stick is replaced
+volatile uint8_t  overlay_x;
+volatile uint8_t  overlay_y;
 
 // A neutral input report 0x01 whose counters and timestamps advance like the controller's
 // (layout verified by the P1 probes).
@@ -385,12 +390,24 @@ void feed_input()
     if (input_queued || !usbdev::configuration()) return;
     if (!auth_pad::present()) {
         compose(input_report);
+    } else if (inject == 'D' && input_last) {  // the last report once more
+        inject = 0;
+        ++injected;
     } else {
         size_t length = 0;
         uint32_t skipped = 0;
         if (!auth_pad::newer_input(input_last, input_report, length, skipped)) return;  // wait for it
         inputs_skipped += skipped;
+        if (inject == 'K') {  // leave this one out
+            inject = 0;
+            ++injected;
+            return;
+        }
         if (length != kReportSize) compose(input_report);
+        if (overlay_until && static_cast<int32_t>(millis() - overlay_until) < 0) {
+            input_report[1] = overlay_x;
+            input_report[2] = overlay_y;
+        }
     }
     usbdev::prepare(&input_xfer, input_report, kReportSize);
     usbdev::transmit(kEpInput, &input_xfer);
@@ -555,20 +572,23 @@ void service_output()
 // The relay's counters: every minute, and a second after a poll waited or a report was skipped.
 void log_relay()
 {
-    static uint32_t logged_ms, logged_waits, logged_skips;
+    static uint32_t logged_ms, logged_waits, logged_skips, logged_injected;
     if (!usbdev::configuration()) return;
     const uint32_t now = millis();
-    const uint32_t waits = inputs_waited, skips = inputs_skipped;
-    const bool news = waits != logged_waits || skips != logged_skips;
+    const uint32_t waits = inputs_waited, skips = inputs_skipped, inj = injected;
+    const bool news = waits != logged_waits || skips != logged_skips || inj != logged_injected;
     if (!(news && now - logged_ms >= 1000) && now - logged_ms < 60000) return;
-    console::log("mirror: %lu inputs sent, %lu waits, %lu skipped; %lu outputs, %lu to pad, %lu dropped",
+    console::log("mirror: %lu inputs sent, %lu waits, %lu skipped, %lu injected; %lu outputs, %lu to pad, "
+                 "%lu dropped",
                  static_cast<unsigned long>(reports_sent), static_cast<unsigned long>(waits),
-                 static_cast<unsigned long>(skips), static_cast<unsigned long>(outputs_received),
+                 static_cast<unsigned long>(skips), static_cast<unsigned long>(inj),
+                 static_cast<unsigned long>(outputs_received),
                  static_cast<unsigned long>(auth_pad::output_count()),
                  static_cast<unsigned long>(outputs_dropped));
     logged_ms = now;
     logged_waits = waits;
     logged_skips = skips;
+    logged_injected = inj;
 }
 
 #endif  // DS5E_HAVE_CAPTURE
@@ -618,5 +638,27 @@ void poll()
 }
 
 uint32_t input_reports_sent() { return reports_sent; }
+
+void inject_input(char kind)
+{
+#if DS5E_HAVE_CAPTURE
+    if (kind == 'D' || kind == 'K') inject = kind;
+#else
+    (void)kind;
+#endif
+}
+
+void overlay_stick(uint8_t x, uint8_t y, uint16_t ms)
+{
+#if DS5E_HAVE_CAPTURE
+    overlay_x = x;
+    overlay_y = y;
+    overlay_until = (millis() + ms) | 1;  // 0 means none
+#else
+    (void)x;
+    (void)y;
+    (void)ms;
+#endif
+}
 
 }  // namespace ds5
