@@ -9,8 +9,9 @@ everything the console asks of a controller; the board supplies only the input: 
 triggers, touch and motion.
 
 > **Status: early development.** The protocol core, the host SDK and a reference agent work and are
-> tested against a virtual board. The firmware has its USB setup mode, enumerates as a DualSense,
-> answers on Ethernet and reads the DualSense on its USB host port; it takes no input over the network
+> tested against a virtual board. The firmware has its USB setup mode, answers on Ethernet, and passes
+> the DualSense on its USB host port through to the USB host it poses to as a DualSense: requests,
+> input and output, so far checked with a PC in the console's place. It takes no input over the network
 > yet. See the [roadmap](#roadmap).
 
 ## How it works
