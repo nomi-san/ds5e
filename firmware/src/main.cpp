@@ -1,10 +1,10 @@
 // ds5e firmware for the Teensy 4.1. MIT License.
 //
-// The board powers its USB host port and gives the DualSense there (the auth pad, auth_pad.cpp) about
-// 3 s to appear. Without it the board starts in setup mode (setup_mode.cpp, docs/setup-protocol.md);
-// with it, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). In both, Ethernet
-// comes up when the stored setup gives the board an address (network.cpp). Debug console on Serial1
-// (pin 1 TX, pin 0 RX, 115200 baud) and, in development mode, on UDP (console.cpp, network.cpp).
+// Ethernet comes up first when the stored setup gives the board an address (network.cpp). Then the
+// board powers its USB host port and gives the DualSense there (the auth pad, auth_pad.cpp) about 3 s
+// to appear. Without it the board starts in setup mode (setup_mode.cpp, docs/setup-protocol.md); with
+// it, in normal mode, where USB1 presents the DualSense mirror (ds5_mirror.cpp). Debug console on
+// Serial1 (pin 1 TX, pin 0 RX, 115200 baud) and, in development mode, on UDP (console.cpp, network.cpp).
 #include <Arduino.h>
 #include <ds5e/protocol.h>
 #include <ds5e/setup.hpp>
@@ -15,6 +15,7 @@
 #include "auth_pad.h"
 #include "console.h"
 #include "ds5_mirror.h"
+#include "enet.h"
 #include "identity.h"
 #include "network.h"
 #include "setup_mode.h"
@@ -29,6 +30,20 @@ constexpr uint32_t kAuthPadWaitMs = 3000;
 
 bool in_setup_mode;
 
+// The pad's 5 V waits for the Ethernet link: a DualSense running on the host port dropped off it
+// within 0.2 s of the PHY starting on its line (negotiation, link pulses) every time (2026-12-13), so
+// that start is over before the pad powers up. Without a cable the wait ends after kLinkWaitMs.
+constexpr uint32_t kLinkWaitMs = 4000;
+
+void wait_for_link(bool networked)
+{
+    const uint32_t start = millis();
+    while (networked && !enet::link().up && enet::state() != enet::State::NoPhy && millis() - start < kLinkWaitMs)
+        network::poll();
+    if (networked) console::log("net: %s after %lu ms", enet::link().up ? "link up" : "no link yet",
+                                static_cast<unsigned long>(millis() - start));
+}
+
 // Normal mode needs the DualSense on USB2: it gets kAuthPadWaitMs to power up from the host port and
 // enumerate. Development builds can override the choice: DS5E_ASSUME_AUTH_PAD (the teensy41_mirror
 // environment) goes to normal mode regardless, DS5E_FORCE_SETUP_MODE to setup mode regardless, which
@@ -36,7 +51,10 @@ bool in_setup_mode;
 bool auth_pad_attached()
 {
     const uint32_t start = millis();
-    while (!auth_pad::present() && millis() - start < kAuthPadWaitMs) auth_pad::poll();
+    while (!auth_pad::present() && millis() - start < kAuthPadWaitMs) {
+        auth_pad::poll();
+        network::poll();
+    }
     auth_pad::poll();  // its log line
 #if defined(DS5E_FORCE_SETUP_MODE)
     return false;
@@ -143,6 +161,8 @@ void setup()
 
     uint8_t mac[6];
     identity::mac_address(mac);
+    network::begin(stored, mac);
+    wait_for_link(intact && stored.set_up());
     auth_pad::begin();
     if (auth_pad_attached()) {
         console::log("mode: normal");
@@ -156,7 +176,6 @@ void setup()
         setup_mode::begin(id, stored, saves);
         in_setup_mode = true;
     }
-    network::begin(stored, mac);
 }
 
 void loop()
