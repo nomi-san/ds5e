@@ -10,8 +10,8 @@ triggers, touch and motion.
 
 > **Status: early development.** The protocol core, the host SDK and a reference agent work and are
 > tested against a virtual board. The firmware has its USB setup mode, enumerates as a DualSense,
-> answers on Ethernet and reads the DualSense on its USB host port, though not yet reliably while
-> Ethernet runs; it takes no input over the network yet. See the [roadmap](#roadmap).
+> answers on Ethernet and reads the DualSense on its USB host port; it takes no input over the network
+> yet. See the [roadmap](#roadmap).
 
 ## How it works
 
@@ -37,7 +37,12 @@ Per controller:
 - [Teensy 4.1](https://www.pjrc.com/store/teensy41.html) with the
   [Ethernet kit](https://www.pjrc.com/store/ethernet_kit.html) and a
   [USB host cable](https://www.pjrc.com/store/cable_usb_host_t36.html)
-- a DualSense you own (it stays attached to the board and is powered over USB)
+- a DualSense you own (it stays attached to the board's USB host port)
+- a USB charger for the DualSense's 5 V. Fed through the Teensy from a computer's USB port, the host
+  port gives about 4.65 V, too little for a DualSense: with a charged battery it does not attach, with
+  an empty one it drops off when the voltage sags. So the host cable's 5 V wire goes to the charger's
+  +5 V instead of the Teensy's 5V pin, the charger's ground joins the Teensy's, and the data lines stay
+  on the board. Check the polarity first: cut USB cables do not always use red for +5 V.
 - a micro-USB data cable from the board to the PS5, and an Ethernet cable to the host's network
 
 ## Repository
