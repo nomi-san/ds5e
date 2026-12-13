@@ -55,6 +55,12 @@ uint32_t input_count();   // input reports since the pad appeared
 uint32_t input_age_us();  // since the newest one
 // The newest input report; false while there is none.
 bool latest_input(uint8_t report[kInputSize], size_t& length);
+// The newest input report if it is not the one `last` counts (an input_count() value; 0 for none
+// yet): `last` then counts it, and `skipped` holds the reports that came in between. False while
+// there is no newer one.
+bool newer_input(uint32_t& last, uint8_t report[kInputSize], size_t& length, uint32_t& skipped);
+// Called in the USB2 interrupt each time an input report arrived; nullptr for none.
+void set_input_listener(void (*listener)());
 
 // Sends an output report on the pad's interrupt OUT endpoint; false without a pad, while the one
 // before is still on its way, or longer than kInputSize.

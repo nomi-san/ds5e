@@ -50,8 +50,8 @@ constexpr uint8_t  kDebugDescriptorType = 0xDB;
 constexpr uint16_t kRebootMagic = 0x5E45;
 
 uint8_t scratch[256];
-uint8_t input_report[2][kReportSize] __attribute__((aligned(32)));
-usbdev::Transfer input_xfer[2];
+uint8_t input_report[kReportSize] __attribute__((aligned(32)));
+usbdev::Transfer input_xfer;
 uint8_t output_report[kReportSize] __attribute__((aligned(32)));
 usbdev::Transfer output_xfer;
 uint8_t speaker_buffer[2][kSpeakerPacket] __attribute__((aligned(32)));
@@ -150,6 +150,17 @@ uint8_t           pending_output[kReportSize];
 volatile uint16_t pending_output_length;
 volatile bool     pending_output_ready;
 uint32_t          outputs_dropped;
+volatile uint32_t outputs_received;
+
+// The input endpoint holds one report at a time, and each of the pad's reports goes out at most
+// once: a host poll that finds nothing new gets a NAK and the next report a poll later. Refilling
+// the endpoint with the newest report on every poll instead sends one twice whenever the pad's
+// clock runs behind the host's, with the same sequence number and trailing check bytes, which a
+// real controller never does.
+volatile bool     input_queued;
+uint32_t          input_last;      // the pad's input_count() of the last report queued
+volatile uint32_t inputs_waited;   // polls that left the endpoint waiting for the pad
+volatile uint32_t inputs_skipped;  // pad reports a newer one replaced before they went out
 
 // A neutral input report 0x01 whose counters and timestamps advance like the controller's
 // (layout verified by the P1 probes).
@@ -365,26 +376,60 @@ void control_out(const Setup& s, const uint8_t* data, uint16_t length)
     usbdev::log_event(usbdev::EvControlOut, s.bRequest, s.wValue, head);
 }
 
-// The pad's newest input report when it is there, else a neutral one.
-void next_input(uint8_t* buffer)
+// Queues the next input report while the endpoint holds none: the pad's newest one if the host does
+// not have it yet, else (no pad) a neutral one. Runs in the USB1 interrupt (a report went out), in
+// the USB2 one (the pad sent one) or in loop() with both masked; the two interrupts share a
+// priority, so neither runs inside the other.
+void feed_input()
 {
-    size_t length = 0;
-    if (auth_pad::present() && auth_pad::latest_input(buffer, length) && length == kReportSize) return;
-    compose(buffer);
-}
-
-void input_done(usbdev::Transfer* t)
-{
-    uint8_t* buffer = reinterpret_cast<uint8_t*>(t->param);
-    next_input(buffer);
-    usbdev::prepare(t, buffer, kReportSize, t->param);
-    usbdev::transmit(kEpInput, t);
+    if (input_queued || !usbdev::configuration()) return;
+    if (!auth_pad::present()) {
+        compose(input_report);
+    } else {
+        size_t length = 0;
+        uint32_t skipped = 0;
+        if (!auth_pad::newer_input(input_last, input_report, length, skipped)) return;  // wait for it
+        inputs_skipped += skipped;
+        if (length != kReportSize) compose(input_report);
+    }
+    usbdev::prepare(&input_xfer, input_report, kReportSize);
+    usbdev::transmit(kEpInput, &input_xfer);
+    input_queued = true;
     ++reports_sent;
 }
+
+void input_done(usbdev::Transfer*)
+{
+    input_queued = false;
+    feed_input();
+    if (!input_queued) ++inputs_waited;
+}
+
+void pad_input_arrived() { feed_input(); }
+
+// Masks both USB interrupts for a scope, restoring them as they were.
+class UsbIrqMask {
+public:
+    UsbIrqMask() : device_(NVIC_IS_ENABLED(IRQ_USB1)), host_(NVIC_IS_ENABLED(IRQ_USB2))
+    {
+        NVIC_DISABLE_IRQ(IRQ_USB1);
+        NVIC_DISABLE_IRQ(IRQ_USB2);
+    }
+    ~UsbIrqMask()
+    {
+        if (host_) NVIC_ENABLE_IRQ(IRQ_USB2);
+        if (device_) NVIC_ENABLE_IRQ(IRQ_USB1);
+    }
+
+private:
+    bool device_;
+    bool host_;
+};
 
 void output_done(usbdev::Transfer* t)
 {
     const uint32_t n = kReportSize - usbdev::remaining(t);
+    ++outputs_received;
     if (auth_pad::present()) {  // for the pad, sent from loop(); the newest wins
         if (pending_output_ready) ++outputs_dropped;
         memcpy(pending_output, output_report, n);
@@ -418,12 +463,9 @@ void configured(uint8_t configuration)
     usbdev::configure_in(kEpMic, usbdev::Type::Isochronous, kMicPacket, mic_done);
     usbdev::configure_out(kEpOutput, usbdev::Type::Interrupt, kReportSize, output_done);
     usbdev::configure_in(kEpInput, usbdev::Type::Interrupt, kReportSize, input_done);
-    for (int i = 0; i < 2; ++i) {  // two reports queued: one sent, one ready
-        next_input(input_report[i]);
-        usbdev::prepare(&input_xfer[i], input_report[i], kReportSize,
-                        reinterpret_cast<uint32_t>(input_report[i]));
-        usbdev::transmit(kEpInput, &input_xfer[i]);
-    }
+    input_queued = false;
+    input_last = 0;
+    feed_input();
     usbdev::prepare(&output_xfer, output_report, kReportSize);
     usbdev::receive(kEpOutput, &output_xfer);
 }
@@ -510,6 +552,25 @@ void service_output()
     if (auth_pad::send_output(report, n)) pending_output_ready = false;  // else again next time
 }
 
+// The relay's counters: every minute, and a second after a poll waited or a report was skipped.
+void log_relay()
+{
+    static uint32_t logged_ms, logged_waits, logged_skips;
+    if (!usbdev::configuration()) return;
+    const uint32_t now = millis();
+    const uint32_t waits = inputs_waited, skips = inputs_skipped;
+    const bool news = waits != logged_waits || skips != logged_skips;
+    if (!(news && now - logged_ms >= 1000) && now - logged_ms < 60000) return;
+    console::log("mirror: %lu inputs sent, %lu waits, %lu skipped; %lu outputs, %lu to pad, %lu dropped",
+                 static_cast<unsigned long>(reports_sent), static_cast<unsigned long>(waits),
+                 static_cast<unsigned long>(skips), static_cast<unsigned long>(outputs_received),
+                 static_cast<unsigned long>(auth_pad::output_count()),
+                 static_cast<unsigned long>(outputs_dropped));
+    logged_ms = now;
+    logged_waits = waits;
+    logged_skips = skips;
+}
+
 #endif  // DS5E_HAVE_CAPTURE
 
 }  // namespace
@@ -523,6 +584,7 @@ bool begin()
     callbacks.control_out = control_out;
     callbacks.configured = configured;
     callbacks.alternate = alternate;
+    auth_pad::set_input_listener(pad_input_arrived);
     usbdev::begin(callbacks);
     return true;
 #else
@@ -537,6 +599,11 @@ void poll()
     if (reboot_requested && millis() - reboot_requested_ms >= 50) usbdev::reboot_to_bootloader();
     service_forward();
     service_output();
+    if (!input_queued && !auth_pad::present()) {  // the pad left while the endpoint waited for it
+        UsbIrqMask mask;
+        feed_input();
+    }
+    log_relay();
 #endif
     // LED: blinking about twice a second while the host reads input reports, a short flash every
     // two seconds otherwise.

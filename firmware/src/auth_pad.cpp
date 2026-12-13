@@ -32,6 +32,8 @@ struct Shared {
     volatile uint32_t gone_phy = 0;
 };
 
+void (*volatile input_listener)() = nullptr;
+
 class PadDriver : public USBDriver {
 public:
     PadDriver()
@@ -166,6 +168,7 @@ private:
         shared.input_at_us = micros();
         shared.inputs = shared.inputs + 1;
         if (in_pipe_) queue_Data_Transfer(in_pipe_, in_buffer_, in_size_, this);
+        if (input_listener) input_listener();
     }
 
     // Enumeration takes one pipe from this pool for the device's endpoint 0, the driver two.
@@ -366,5 +369,19 @@ bool latest_input(uint8_t report[kInputSize], size_t& length)
     memcpy(report, driver.shared.input, length);
     return true;
 }
+
+bool newer_input(uint32_t& last, uint8_t report[kInputSize], size_t& length, uint32_t& skipped)
+{
+    HostIrqMask mask;
+    const uint32_t count = driver.shared.inputs;
+    if (!count || count == last) return false;
+    skipped = last && count > last ? count - last - 1 : 0;  // a pad that came back counts from 1
+    length = driver.shared.input_length;
+    memcpy(report, driver.shared.input, length);
+    last = count;
+    return true;
+}
+
+void set_input_listener(void (*listener)()) { input_listener = listener; }
 
 }  // namespace auth_pad
