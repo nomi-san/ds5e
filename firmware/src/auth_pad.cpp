@@ -20,6 +20,7 @@ struct Shared {
     volatile bool     high_speed = false;
     volatile Status   control = Status::Idle;
     volatile uint32_t inputs = 0;
+    volatile uint32_t outputs = 0;
     volatile uint32_t input_at_us = 0;
     volatile uint16_t input_length = 0;
     uint8_t           input[kInputSize] = {};
@@ -59,6 +60,17 @@ public:
         return false;
     }
 
+    // From loop(), with IRQ_USBHS masked by the caller.
+    bool send(const uint8_t* report, size_t length)
+    {
+        if (!shared.claimed || !out_pipe_ || out_busy_ || length > kInputSize) return false;
+        memcpy(out_buffer_, report, length);
+        out_busy_ = true;
+        if (queue_Data_Transfer(out_pipe_, out_buffer_, static_cast<uint32_t>(length), this)) return true;
+        out_busy_ = false;
+        return false;
+    }
+
     uint32_t started_ms() const { return started_ms_; }
     const uint8_t* buffer() const { return buffer_; }
     uint16_t length() const { return static_cast<uint16_t>(setup_.wLength); }
@@ -67,23 +79,36 @@ protected:
     bool claim(Device_t* dev, int type, const uint8_t* descriptors, uint32_t len) override
     {
         if (type != 0 || dev->idVendor != kSony || dev->idProduct != kDualSense) return false;
-        // The interrupt IN endpoint (0x84 on a DualSense), from the configuration's descriptors.
-        uint8_t endpoint = 0;
-        uint8_t interval = 0;
-        uint16_t size = 0;
+        // The interrupt endpoints (0x84 IN, 0x03 OUT on a DualSense), from the configuration's
+        // descriptors; the library reads bInterval per speed.
+        uint8_t endpoint = 0, out_endpoint = 0;
+        uint8_t interval = 0, out_interval = 0;
+        uint16_t size = 0, out_size = 0;
         for (const uint8_t* p = descriptors; p + 2 <= descriptors + len && p[0] >= 2; p += p[0]) {
-            if (p[1] == 5 && p[0] >= 7 && (p[2] & 0x80) && (p[3] & 0x03) == 3) {
+            if (p[1] != 5 || p[0] < 7 || (p[3] & 0x03) != 3) continue;
+            const uint16_t packet = static_cast<uint16_t>(p[4] | p[5] << 8);
+            if ((p[2] & 0x80) && !endpoint) {
                 endpoint = p[2] & 0x0F;
-                size = static_cast<uint16_t>(p[4] | p[5] << 8);
+                size = packet;
                 interval = p[6];
-                break;
+            } else if (!(p[2] & 0x80) && !out_endpoint) {
+                out_endpoint = p[2] & 0x0F;
+                out_size = packet;
+                out_interval = p[6];
             }
         }
         if (!endpoint || !size || size > kInputSize) return false;
-        in_pipe_ = new_Pipe(dev, 3, endpoint, 1, size, interval);  // the library reads bInterval per speed
+        in_pipe_ = new_Pipe(dev, 3, endpoint, 1, size, interval);
         if (!in_pipe_) return false;
         in_pipe_->callback_function = in_callback;
         in_size_ = size;
+        out_pipe_ = nullptr;
+        out_busy_ = false;
+        if (out_endpoint && out_size && out_size <= kInputSize) {
+            out_pipe_ = new_Pipe(dev, 3, out_endpoint, 0, out_size, out_interval);
+            if (out_pipe_) out_pipe_->callback_function = out_callback;
+        }
+        shared.outputs = 0;
         shared.inputs = 0;
         shared.input_length = 0;
         shared.high_speed = dev->speed == 2;
@@ -110,6 +135,8 @@ protected:
         shared.gone_phy = USBPHY2_STATUS;
         shared.claimed = false;
         in_pipe_ = nullptr;
+        out_pipe_ = nullptr;
+        out_busy_ = false;
         if (shared.control == Status::Pending) shared.control = Status::Failed;
     }
 
@@ -117,6 +144,17 @@ private:
     static void in_callback(const Transfer_t* transfer)
     {
         if (transfer->driver) static_cast<PadDriver*>(transfer->driver)->in_done(transfer);
+    }
+
+    static void out_callback(const Transfer_t* transfer)
+    {
+        if (transfer->driver) static_cast<PadDriver*>(transfer->driver)->out_done();
+    }
+
+    void out_done()
+    {
+        out_busy_ = false;
+        shared.outputs = shared.outputs + 1;
     }
 
     void in_done(const Transfer_t* transfer)
@@ -130,11 +168,15 @@ private:
         if (in_pipe_) queue_Data_Transfer(in_pipe_, in_buffer_, in_size_, this);
     }
 
-    Pipe_t     pipes_[2] __attribute__((aligned(32)));
-    Transfer_t transfers_[8] __attribute__((aligned(32)));
-    Pipe_t*    in_pipe_ = nullptr;
-    uint16_t   in_size_ = 0;
-    uint8_t    in_buffer_[kInputSize] __attribute__((aligned(32)));
+    // Enumeration takes one pipe from this pool for the device's endpoint 0, the driver two.
+    Pipe_t        pipes_[4] __attribute__((aligned(32)));
+    Transfer_t    transfers_[12] __attribute__((aligned(32)));
+    Pipe_t*       in_pipe_ = nullptr;
+    uint16_t      in_size_ = 0;
+    uint8_t       in_buffer_[kInputSize] __attribute__((aligned(32)));
+    Pipe_t*       out_pipe_ = nullptr;
+    volatile bool out_busy_ = false;
+    uint8_t       out_buffer_[kInputSize] __attribute__((aligned(32)));
     setup_t    setup_ = {};
     uint8_t    buffer_[kMaxControl] __attribute__((aligned(32)));
     uint32_t   started_ms_ = 0;
@@ -307,6 +349,14 @@ Status control_status(const uint8_t*& data, uint16_t& length)
 uint32_t input_count() { return driver.shared.inputs; }
 
 uint32_t input_age_us() { return micros() - driver.shared.input_at_us; }
+
+bool send_output(const uint8_t* report, size_t length)
+{
+    HostIrqMask mask;
+    return driver.send(report, length);
+}
+
+uint32_t output_count() { return driver.shared.outputs; }
 
 bool latest_input(uint8_t report[kInputSize], size_t& length)
 {
