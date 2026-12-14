@@ -63,6 +63,10 @@ uint8_t configuration();
 void detach();
 void attach();
 
+// Where the device stands with its host, as the input protocol's STATUS reports it.
+enum class BusState : uint8_t { Detached, Attached, Addressed, Configured, Suspended };
+BusState bus_state();
+
 // Endpoint setup; call from the configured() callback. A null callback means no completion events.
 void configure_in(uint8_t ep, Type type, uint16_t max_packet, TransferCallback callback);
 void configure_out(uint8_t ep, Type type, uint16_t max_packet, TransferCallback callback);

@@ -48,6 +48,7 @@ volatile bool     control_deferred;  // the current request waits for complete_*
 Setup             deferred_setup;
 uint32_t notify_mask;         // endpoints with completion callbacks
 volatile uint8_t current_configuration;
+volatile bool    on_bus;  // the pull-up is on: begin() and attach() until detach()
 uint8_t  alt_setting[16];
 Callbacks cb;
 
@@ -440,6 +441,7 @@ void begin(const Callbacks& callbacks)
     attachInterruptVector(IRQ_USB1, &isr);
     NVIC_ENABLE_IRQ(IRQ_USB1);
     USB1_USBCMD = USB_USBCMD_RS;  // run: the pull-up connects the device
+    on_bus = true;
 }
 
 bool high_speed() { return USB1_PORTSC1 & USB_PORTSC1_HSP; }
@@ -450,6 +452,7 @@ void detach()
 {
     NVIC_DISABLE_IRQ(IRQ_USB1);
     USB1_USBCMD &= ~USB_USBCMD_RS;  // in device mode the run bit holds the pull-up
+    on_bus = false;
     USB1_ENDPTSETUPSTAT = USB1_ENDPTSETUPSTAT;
     USB1_ENDPTCOMPLETE = USB1_ENDPTCOMPLETE;
     USB1_ENDPTFLUSH = 0xFFFFFFFF;
@@ -461,7 +464,20 @@ void detach()
     NVIC_ENABLE_IRQ(IRQ_USB1);
 }
 
-void attach() { USB1_USBCMD |= USB_USBCMD_RS; }
+void attach()
+{
+    USB1_USBCMD |= USB_USBCMD_RS;
+    on_bus = true;
+}
+
+BusState bus_state()
+{
+    if (!on_bus) return BusState::Detached;
+    if (USB1_PORTSC1 & USB_PORTSC1_SUSP) return BusState::Suspended;
+    if (current_configuration) return BusState::Configured;
+    if (USB1_DEVICEADDR >> 25) return BusState::Addressed;
+    return BusState::Attached;
+}
 
 void configure_in(uint8_t ep, Type type, uint16_t max_packet, TransferCallback callback)
 {
