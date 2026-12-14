@@ -229,8 +229,10 @@ void poll()
         }
     }
 
+#if !defined(DS5E_RIGHT_LED)
     const uint32_t t = millis() % 1000;
     digitalWriteFast(LED_BUILTIN, t < 60 || (t >= 200 && t < 260));
+#endif
 }
 
 }  // namespace setup_mode

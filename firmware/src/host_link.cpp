@@ -24,12 +24,14 @@ alignas(ds5e::BoardSession) uint8_t session_storage[sizeof(ds5e::BoardSession)];
 ds5e::BoardSession* session = nullptr;
 bool                development = false;
 
+#if !defined(DS5E_RIGHT_LED)
 // What the mirror was given last, so that only changes go out.
 bool       published = false;
 bool       published_passthrough = true;
 ds5e_state published_state;
 uint32_t   published_version = 0;
 uint32_t   noted_version = 0;  // the version note_state_sent() was called for
+#endif
 uint32_t   haptics_at_us = 0;
 
 uint32_t logged_session = 0;
@@ -49,6 +51,20 @@ uint8_t usb_state()
     return DS5E_USB_DETACHED;
 }
 
+#if defined(DS5E_RIGHT_LED)
+// Leave the mirror in its initial pass-through state for the entire run. The LED follows
+// the Right contact, including diagonals. Recheck pad presence even without new datagrams.
+void publish()
+{
+    static bool lit = false;
+    const uint8_t hat = session->input().hat;
+    const bool right = hat == DS5E_HAT_RIGHT || hat == DS5E_HAT_UP_RIGHT || hat == DS5E_HAT_DOWN_RIGHT;
+    const bool on = right && session->input_state() == DS5E_INPUT_LIVE && auth_pad::present();
+    if (lit == on) return;
+    digitalWriteFast(LED_BUILTIN, on);
+    lit = on;
+}
+#else
 // Gives the mirror the session's state, or passthrough, when that changed.
 void publish()
 {
@@ -72,9 +88,19 @@ void note_sent()
     noted_version = version;
     session->note_state_sent(at_us);
 }
+#endif
 
 void log_changes(uint32_t now_us)
 {
+#if defined(DS5E_RIGHT_LED)
+    // Sample the pin separately from the write so the bench log reflects its actual level.
+    static bool last_level = false;
+    const bool level = digitalReadFast(LED_BUILTIN);
+    if (level != last_level) {
+        console::log("link: Right LED %s", level ? "on" : "off");
+        last_level = level;
+    }
+#endif
     const uint32_t id = session->session_id();
     if (id != logged_session) {
         if (id) {
@@ -91,9 +117,10 @@ void log_changes(uint32_t now_us)
     const uint8_t input = session->input_state();
     if (input != logged_input) {
         logged_input = input;
+        const bool local = (development || ds5::kPassthroughOnly) && !id;
         console::log("link: input %s", input == DS5E_INPUT_LIVE       ? "live"
                                         : input == DS5E_INPUT_FAILSAFE ? "failsafe: neutral"
-                                        : development && !id           ? "the pad's own (no session)"
+                                        : local                        ? "the pad's own (no session)"
                                                                        : "neutral");
     }
     const uint32_t drops = session->rx_dropped();
@@ -140,7 +167,7 @@ void handle(const ds5e::Endpoint& from, const uint8_t* data, size_t length, uint
 {
     if (!session) return;
     session->handle_datagram(from, data, length, now_us);
-    publish();  // a new state rides on the very next input report
+    publish();
 }
 
 void poll(uint32_t now_us)
@@ -166,7 +193,10 @@ void poll(uint32_t now_us)
         session->set_haptics(left, right, now_us);
     }
 
+#if !defined(DS5E_RIGHT_LED)
+    // LED-only states never travel over USB, so their rx_to_usb_us stays pending.
     note_sent();
+#endif
     uint32_t deadline = 0;
     if (session->poll_timeout(deadline) && ds5e::time_reached(now_us, deadline)) session->handle_timeout(now_us);
     publish();

@@ -433,8 +433,9 @@ void feed_input()
     if (input_queued || !usbdev::configuration()) return;
     const Published& in = published[published_index];
     if (!auth_pad::present()) {
+        if (kPassthroughOnly) return;  // no synthetic input while waiting to detach
         compose(input_report);
-    } else if (inject == 'D' && input_last) {  // the last report once more
+    } else if (!kPassthroughOnly && inject == 'D' && input_last) {  // the last report once more
         inject = 0;
         ++injected;
     } else {
@@ -442,15 +443,18 @@ void feed_input()
         uint32_t skipped = 0;
         if (!auth_pad::newer_input(input_last, input_report, length, skipped)) return;  // wait for it
         inputs_skipped += skipped;
-        if (inject == 'K') {  // leave this one out
+        if (!kPassthroughOnly && inject == 'K') {  // leave this one out
             inject = 0;
             ++injected;
             return;
         }
-        if (length != kReportSize) compose(input_report);
+        if (length != kReportSize) {
+            if (kPassthroughOnly) return;
+            compose(input_report);
+        }
     }
-    if (!in.passthrough) composer.apply(in.state, input_report);
-    if (overlay_until && static_cast<int32_t>(millis() - overlay_until) < 0) {
+    if (!kPassthroughOnly && !in.passthrough) composer.apply(in.state, input_report);
+    if (!kPassthroughOnly && overlay_until && static_cast<int32_t>(millis() - overlay_until) < 0) {
         input_report[1] = overlay_x;
         input_report[2] = overlay_y;
     }
@@ -458,7 +462,7 @@ void feed_input()
     usbdev::transmit(kEpInput, &input_xfer);
     input_queued = true;
     ++reports_sent;
-    if (!in.passthrough && (!sent_any || sent_version != in.version)) {
+    if (!kPassthroughOnly && !in.passthrough && (!sent_any || sent_version != in.version)) {
         sent_version = in.version;
         sent_at_us = micros();
         sent_any = true;
@@ -859,6 +863,7 @@ void poll()
     }
     log_relay();
 #endif
+    if (kPassthroughOnly) return;  // the host link owns the LED
     // LED: blinking about twice a second while the host reads input reports, a short flash every
     // two seconds otherwise.
     static uint32_t last_reports;

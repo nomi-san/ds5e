@@ -151,12 +151,12 @@ void serve_pad(uint32_t now_us)
         }
         return;
     }
-    if ((kind == 'D' || kind == 'K') && n == 1) {  // a relay fault on purpose, for tests
+    if (!ds5::kPassthroughOnly && (kind == 'D' || kind == 'K') && n == 1) {  // a relay fault on purpose, for tests
         ds5::inject_input(static_cast<char>(kind));
         answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
         return;
     }
-    if (kind == 'O' && n == 5) {  // the left stick at x, y for a while, in the relayed reports
+    if (!ds5::kPassthroughOnly && kind == 'O' && n == 5) {  // the left stick at x, y for a while
         ds5::overlay_stick(d[1], d[2], static_cast<uint16_t>(d[3] | d[4] << 8));
         answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
         return;

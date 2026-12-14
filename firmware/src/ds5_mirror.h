@@ -8,6 +8,13 @@
 
 namespace ds5 {
 
+// The LED experiment must not replace a pad report, even via a development command.
+#if defined(DS5E_RIGHT_LED)
+constexpr bool kPassthroughOnly = true;
+#else
+constexpr bool kPassthroughOnly = false;
+#endif
+
 // Starts USB1. False when no descriptor source is compiled in (USB1 then stays off).
 bool begin();
 

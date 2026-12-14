@@ -7,6 +7,8 @@
 // to its host in FEEDBACK and STATUS. A board in development mode (auth mode 0) passes the pad's own
 // input through while no session is open, so that the pad in hand still plays; with a session, or
 // with a key, the console sees only the host's state (neutral without one, spec §7.6).
+// Exception: DS5E_RIGHT_LED leaves USB input in pass-through even with a session or a key.
+// Only the onboard LED follows the host's D-pad Right.
 #pragma once
 
 #include <stddef.h>

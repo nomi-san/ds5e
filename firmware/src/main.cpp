@@ -156,6 +156,9 @@ void usbdev::before_reset()
 void setup()
 {
     pinMode(LED_BUILTIN, OUTPUT);
+#if defined(DS5E_RIGHT_LED)
+    digitalWriteFast(LED_BUILTIN, LOW);
+#endif
     console::begin();
     console::log("ds5e firmware %lu.%lu.%lu, protocol v%u", identity::kFirmwareVersion >> 16,
                  identity::kFirmwareVersion >> 8 & 0xFF, identity::kFirmwareVersion & 0xFF, DS5E_PROTOCOL_VERSION);
@@ -173,6 +176,9 @@ void setup()
     auth_pad::begin();
     if (auth_pad_attached()) {
         console::log("mode: normal");
+#if defined(DS5E_RIGHT_LED)
+        console::log("mode: USB pass-through, remote D-pad Right drives the onboard LED only");
+#endif
         if (!ds5::begin()) console::log("no descriptor source compiled in: USB1 stays off");
         if (intact && stored.set_up()) network::open_link(host_link::begin(stored));
     } else {
