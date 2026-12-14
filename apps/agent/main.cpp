@@ -350,6 +350,12 @@ const char* input_state_name(uint8_t s)
     return s == DS5E_INPUT_LIVE ? "live" : s == DS5E_INPUT_FAILSAFE ? "failsafe" : "neutral";
 }
 
+std::string usb_delay(uint16_t us)
+{
+    if (us == DS5E_RX_TO_USB_PENDING) return "pending";
+    return format("%u us", static_cast<unsigned>(us));
+}
+
 const char* mute_led_name(uint8_t m)
 {
     return m == 0 ? "off" : m == 1 ? "on" : "pulsing";
@@ -575,9 +581,9 @@ int main(int argc, char** argv)
         }
         if (o.verbose && have_status && now >= status_printed_us + 1000000) {
             status_printed_us = now;
-            std::printf("status: input %s, pad %s, rx->usb %u us, STATE %lu accepted, %lu dropped\n",
+            std::printf("status: input %s, pad %s, rx->usb %s, STATE %lu accepted, %lu dropped\n",
                         input_state_name(status.input_state), status.pad_state == DS5E_PAD_READY ? "ready" : "not ready",
-                        static_cast<unsigned>(status.rx_to_usb_us == DS5E_RX_TO_USB_PENDING ? 0 : status.rx_to_usb_us),
+                        usb_delay(status.rx_to_usb_us).c_str(),
                         static_cast<unsigned long>(status.rx_accepted), static_cast<unsigned long>(status.rx_dropped));
         }
 
@@ -593,9 +599,9 @@ int main(int argc, char** argv)
                                    state.ry, state.flags & (DS5E_STATE_TOUCH0_ACTIVE | DS5E_STATE_TOUCH1_ACTIVE) ? "on" : "-",
                                    (state.flags & DS5E_STATE_IMU_MASK) ? "on" : "-"));
             if (have_status) {
-                lines.push_back(format("board  input %s, pad %s, rx->usb %u us", input_state_name(status.input_state),
+                lines.push_back(format("board  input %s, pad %s, rx->usb %s", input_state_name(status.input_state),
                                        status.pad_state == DS5E_PAD_READY ? "ready" : "not ready",
-                                       static_cast<unsigned>(status.rx_to_usb_us == DS5E_RX_TO_USB_PENDING ? 0 : status.rx_to_usb_us)));
+                                       usb_delay(status.rx_to_usb_us).c_str()));
                 lines.push_back(format("       STATE %lu accepted, %lu dropped", static_cast<unsigned long>(status.rx_accepted),
                                        static_cast<unsigned long>(status.rx_dropped)));
             }
