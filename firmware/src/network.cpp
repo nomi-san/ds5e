@@ -12,6 +12,7 @@
 #include "console.h"
 #include "ds5_mirror.h"
 #include "enet.h"
+#include "host_link.h"
 
 namespace network {
 namespace {
@@ -44,6 +45,8 @@ bool                   pad_waiting = false;  // a pad control transfer runs for 
 bool                   pad_request_in = false;
 ds5e::Endpoint         pad_requester;
 uint8_t                pad_reply[2 + auth_pad::kMaxControl];
+uint16_t               link_port = 0;  // the input protocol's, 0 while it is off
+uint32_t               link_unsent = 0;  // its datagrams the stack had no room for
 
 uint32_t ip_of(const uint8_t a[4])
 {
@@ -186,10 +189,23 @@ void finish_pad(uint32_t now_us)
     answer_pad(pad_requester, 'C', ok ? kPadOk : kPadFailed, data, ok && pad_request_in ? length : 0, now_us);
 }
 
+// The input protocol's datagrams, oldest first.
+void send_link(uint32_t now_us)
+{
+    ds5e::Transmit t;
+    while (host_link::poll_transmit(t)) {
+        if (!stack->send_udp(link_port, t.to, t.data, t.length, now_us)) ++link_unsent;
+        transmit_queued();
+    }
+}
+
 void serve(uint32_t now_us)
 {
     while (stack->poll_datagram(datagram)) {
-        if (datagram.port == kEchoPort) {
+        if (link_port && datagram.port == link_port) {
+            host_link::handle(datagram.from, datagram.data, datagram.length, now_us);
+            send_link(now_us);
+        } else if (datagram.port == kEchoPort) {
             stack->send_udp(kEchoPort, datagram.from, datagram.data, datagram.length, now_us);
             transmit_queued();  // straight back: the echo measures the round trip
         } else if (datagram.port == kLogPort) {
@@ -326,6 +342,10 @@ void poll()
     }
     uint32_t deadline;
     if (stack->poll_timeout(deadline) && ds5e::time_reached(now, deadline)) stack->handle_timeout(now);
+    if (link_port) {
+        host_link::poll(now);
+        send_link(now);
+    }
     log_events();
     if (development) {
         finish_pad(now);
@@ -333,6 +353,13 @@ void poll()
     }
     transmit_queued();
     report(now);
+}
+
+void open_link(uint16_t port)
+{
+    if (!stack || !port) return;
+    link_port = port;
+    stack->listen(port);
 }
 
 }  // namespace network

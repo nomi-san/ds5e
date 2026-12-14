@@ -16,6 +16,7 @@
 #include "console.h"
 #include "ds5_mirror.h"
 #include "enet.h"
+#include "host_link.h"
 #include "identity.h"
 #include "network.h"
 #include "setup_mode.h"
@@ -173,6 +174,7 @@ void setup()
     if (auth_pad_attached()) {
         console::log("mode: normal");
         if (!ds5::begin()) console::log("no descriptor source compiled in: USB1 stays off");
+        if (intact && stored.set_up()) network::open_link(host_link::begin(stored));
     } else {
         console::log("mode: setup, no DualSense on the host port");
         ds5e::SetupBoard::Identity id;

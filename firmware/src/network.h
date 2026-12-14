@@ -37,4 +37,7 @@ void begin(const ds5e::BoardSetup& setup, const uint8_t mac[6]);
 // From loop().
 void poll();
 
+// Serves the input protocol (host_link) on `port`; nothing without a network or with port 0.
+void open_link(uint16_t port);
+
 }  // namespace network
