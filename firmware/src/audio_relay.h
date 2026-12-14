@@ -30,6 +30,10 @@ bool wants_stream();
 // From loop(): runs a test tone without the console's stream, counts finished pad packets, logs.
 void poll();
 
+// The haptic channels' (3 and 4) largest magnitude since the last call, scaled to 0 … 255: the
+// envelope the input protocol's FEEDBACK carries. From loop().
+void haptic_peaks(uint8_t& left, uint8_t& right);
+
 // Development: adds a sine of `hz` at `amplitude` (of 32767) to the channels in `channels` (bit 0
 // for channel 1) for `ms`.
 void tone(uint8_t channels, uint16_t hz, uint16_t amplitude, uint16_t ms);

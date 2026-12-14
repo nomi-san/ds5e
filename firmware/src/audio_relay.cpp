@@ -51,6 +51,7 @@ struct Counters {
     uint16_t peak[kChannels];  // largest magnitude since the last log line
 };
 Counters counters;
+uint16_t haptic_peak[2];  // channels 3 and 4 since haptic_peaks() last read them
 
 class Mask {
 public:
@@ -241,6 +242,7 @@ void push(const uint8_t* data, size_t length)
         for (uint32_t c = 0; c < kChannels; ++c) {
             const uint16_t a = static_cast<uint16_t>(s[c] < 0 ? -static_cast<int32_t>(s[c]) : s[c]);
             if (a > counters.peak[c]) counters.peak[c] = a;
+            if (c >= 2 && a > haptic_peak[c - 2]) haptic_peak[c - 2] = a;
         }
         if (!output_on) continue;
         if (level() >= kFifoSamples) {  // the pad side stopped taking samples: lose the oldest
@@ -284,6 +286,19 @@ void poll()
         auth_pad::speaker_sweep();
         log_lines(now);
     }
+}
+
+void haptic_peaks(uint8_t& left, uint8_t& right)
+{
+    uint16_t peak[2];
+    {
+        Mask mask;
+        peak[0] = haptic_peak[0];
+        peak[1] = haptic_peak[1];
+        haptic_peak[0] = haptic_peak[1] = 0;
+    }
+    left = static_cast<uint8_t>((peak[0] * 255u + 16384u) / 32768u);
+    right = static_cast<uint8_t>((peak[1] * 255u + 16384u) / 32768u);
 }
 
 void tone(uint8_t channels, uint16_t hz, uint16_t amplitude, uint16_t ms)
