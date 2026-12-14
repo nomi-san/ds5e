@@ -4,6 +4,7 @@ add_library(ds5e_protocol STATIC
     src/board_session.cpp
     src/discovery.cpp
     src/host_session.cpp
+    src/input_report.cpp
     src/nonce.cpp
     src/output_state.cpp
     src/setup.cpp
@@ -32,6 +33,7 @@ if(BUILD_TESTING)
         tests/layout_c_check.c
         tests/board_test.cpp
         tests/output_state_test.cpp
+        tests/input_report_test.cpp
         tests/setup_test.cpp
         tests/host_test.cpp
         tests/session_test.cpp
