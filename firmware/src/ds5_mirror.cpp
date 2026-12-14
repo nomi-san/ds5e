@@ -11,6 +11,8 @@
 #include "ds5_mirror.h"
 
 #include <Arduino.h>
+#include <atomic>
+#include <ds5e/input_report.hpp>
 #include <string.h>
 
 #include "audio_relay.h"
@@ -174,6 +176,37 @@ volatile uint32_t injected;
 volatile uint32_t overlay_until;   // development: millis() until which the left stick is replaced
 volatile uint8_t  overlay_x;
 volatile uint8_t  overlay_y;
+
+// What the console reads: the pad's own reports (passthrough), or with the host's state written in.
+// loop() fills the buffer the interrupts do not read and then flips `published_index`; the interrupts
+// preempt loop() and never each other, so no buffer is read while it is written.
+struct Published {
+    ds5e_state state;
+    bool       passthrough;
+    uint32_t   version;
+};
+Published           published[2] = {{{}, true, 0}, {{}, true, 0}};
+volatile uint8_t    published_index;
+uint32_t            published_version;
+ds5e::InputComposer composer;      // the interrupts'; loop() sets its calibration with both masked
+volatile uint32_t   sent_version;  // the newest version a report carried, and when its first went out
+volatile uint32_t   sent_at_us;
+volatile bool       sent_any;
+
+// The console's output reports, on their way to the host session.
+struct LinkOutput {
+    uint8_t bytes[kReportSize];
+    uint8_t length;
+};
+constexpr uint8_t kLinkOutputs = 8;
+LinkOutput        link_outputs[kLinkOutputs];
+volatile uint8_t  link_output_head;  // written by the interrupt
+volatile uint8_t  link_output_tail;  // by loop()
+volatile uint32_t link_outputs_lost;
+
+volatile uint32_t last_input_done_us;
+volatile uint32_t poll_interval_x16;  // µs between the console's input reads, smoothed, times 16
+uint32_t          failed;             // console requests that could not be answered
 
 // A neutral input report 0x01 whose counters and timestamps advance like the controller's
 // (layout verified by the P1 probes).
@@ -398,6 +431,7 @@ void control_out(const Setup& s, const uint8_t* data, uint16_t length)
 void feed_input()
 {
     if (input_queued || !usbdev::configuration()) return;
+    const Published& in = published[published_index];
     if (!auth_pad::present()) {
         compose(input_report);
     } else if (inject == 'D' && input_last) {  // the last report once more
@@ -414,19 +448,32 @@ void feed_input()
             return;
         }
         if (length != kReportSize) compose(input_report);
-        if (overlay_until && static_cast<int32_t>(millis() - overlay_until) < 0) {
-            input_report[1] = overlay_x;
-            input_report[2] = overlay_y;
-        }
+    }
+    if (!in.passthrough) composer.apply(in.state, input_report);
+    if (overlay_until && static_cast<int32_t>(millis() - overlay_until) < 0) {
+        input_report[1] = overlay_x;
+        input_report[2] = overlay_y;
     }
     usbdev::prepare(&input_xfer, input_report, kReportSize);
     usbdev::transmit(kEpInput, &input_xfer);
     input_queued = true;
     ++reports_sent;
+    if (!in.passthrough && (!sent_any || sent_version != in.version)) {
+        sent_version = in.version;
+        sent_at_us = micros();
+        sent_any = true;
+    }
 }
 
 void input_done(usbdev::Transfer*)
 {
+    const uint32_t now = micros();
+    const uint32_t interval = now - last_input_done_us;
+    if (last_input_done_us && interval < 100'000) {
+        const uint32_t avg = poll_interval_x16;
+        poll_interval_x16 = avg ? avg + (static_cast<int32_t>(interval * 16 - avg) / 16) : interval * 16;
+    }
+    last_input_done_us = now;
     input_queued = false;
     feed_input();
     if (!input_queued) ++inputs_waited;
@@ -457,6 +504,15 @@ void output_done(usbdev::Transfer* t)
 {
     const uint32_t n = kReportSize - usbdev::remaining(t);
     ++outputs_received;
+    const uint8_t head = link_output_head;
+    const uint8_t next = static_cast<uint8_t>((head + 1) % kLinkOutputs);
+    if (next == link_output_tail) {
+        ++link_outputs_lost;
+    } else {
+        memcpy(link_outputs[head].bytes, output_report, n);
+        link_outputs[head].length = static_cast<uint8_t>(n);
+        link_output_head = next;
+    }
     if (auth_pad::present()) {  // for the pad, sent from loop(); the newest wins
         if (pending_output_ready) ++outputs_dropped;
         memcpy(pending_output, output_report, n);
@@ -526,16 +582,28 @@ void alternate(uint8_t interface, uint8_t alt)
     }
 }
 
-// The board's own requests on the pad's endpoint 0, between the host's: the speaker interface's
+// The board's own requests on the pad's endpoint 0, between the host's: the pad's motion calibration
+// (feature report 0x05), read once per claim for the host's motion data, and the speaker interface's
 // alternate setting, which follows the host's (or a test tone's).
+enum class BoardJob : uint8_t { SpeakerAlt, Calibration };
 bool     board_running;
 bool     board_waiting;
+BoardJob board_job;
 uint8_t  board_alt;
 uint32_t board_started_us;
 uint32_t board_failed_ms;
 bool     board_failed;
-uint8_t  pad_speaker_alt;   // what the pad has; a newly claimed pad starts at 0
+uint8_t  pad_speaker_alt;     // what the pad has; a newly claimed pad starts at 0
 uint32_t pad_claims_seen;
+uint32_t calibration_claim;   // the claim whose calibration was read (or given up on); 0: none
+uint32_t calibration_tries_claim;
+uint8_t  calibration_tries;
+
+void queue_board_job(BoardJob job)
+{
+    board_job = job;
+    board_waiting = true;
+}
 
 bool service_board_request()
 {
@@ -543,11 +611,19 @@ bool service_board_request()
         if (!board_waiting) return false;
         board_waiting = false;
         auth_pad::Setup p;
-        p.bmRequestType = 0x01;  // standard, to an interface
-        p.bRequest = 0x0B;       // SET_INTERFACE
-        p.wValue = board_alt;
-        p.wIndex = auth_pad::speaker_interface();
-        p.wLength = 0;
+        if (board_job == BoardJob::Calibration) {
+            p.bmRequestType = 0xA1;  // class, to an interface, device to host
+            p.bRequest = 0x01;       // GET_REPORT, feature
+            p.wValue = 0x0300 | ds5e::kCalibrationReportId;
+            p.wIndex = kHidInterface;
+            p.wLength = ds5e::kCalibrationReportSize;
+        } else {
+            p.bmRequestType = 0x01;  // standard, to an interface
+            p.bRequest = 0x0B;       // SET_INTERFACE
+            p.wValue = board_alt;
+            p.wIndex = auth_pad::speaker_interface();
+            p.wLength = 0;
+        }
         board_started_us = micros();
         if (!auth_pad::start_control(p)) {
             board_failed = true;
@@ -563,12 +639,38 @@ bool service_board_request()
     if (st == auth_pad::Status::Pending) return true;
     board_running = false;
     const bool ok = st == auth_pad::Status::Done;
-    pad_speaker_alt = ok ? board_alt : 0xFF;
     board_failed = !ok;
     board_failed_ms = millis();
+    const unsigned long us = micros() - board_started_us;
+    if (board_job == BoardJob::Calibration) {
+        ds5e::ImuCalibration calibration;
+        const bool parsed = ok && calibration.parse(data, length);
+        if (parsed) {
+            UsbIrqMask mask;
+            composer.set_calibration(calibration);
+        }
+        if (parsed || ++calibration_tries >= 3) calibration_claim = auth_pad::claims();
+        console::log("link: pad motion calibration %s in %lu us", parsed ? "read" : ok ? "NOT USABLE" : "FAILED", us);
+        return false;
+    }
+    pad_speaker_alt = ok ? board_alt : 0xFF;
     console::log("audio: pad interface %u alt %u: %s in %lu us", auth_pad::speaker_interface(), board_alt,
-                 ok ? "done" : "FAILED", static_cast<unsigned long>(micros() - board_started_us));
+                 ok ? "done" : "FAILED", us);
     return false;
+}
+
+// Reads the calibration of each newly claimed pad (three tries).
+void service_calibration()
+{
+    const uint32_t claims = auth_pad::claims();
+    if (!auth_pad::present() || calibration_claim == claims) return;
+    if (calibration_tries_claim != claims) {
+        calibration_tries_claim = claims;
+        calibration_tries = 0;
+    }
+    if (board_running || board_waiting) return;
+    if (board_failed && millis() - board_failed_ms < 1000) return;
+    queue_board_job(BoardJob::Calibration);
 }
 
 // From loop(): starts a waiting request on the pad, or ends the running one with its answer.
@@ -605,6 +707,7 @@ void service_forward()
             return;
         }
         const bool open = usbdev::stall_control(run_token);
+        ++failed;
         console::log("proxy: %02X %02X %04X %04X %u: pad busy or gone, stalled%s", run_setup.bmRequestType,
                      run_setup.bRequest, run_setup.wValue, run_setup.wIndex, run_setup.wLength,
                      open ? "" : " (host moved on)");
@@ -619,10 +722,11 @@ void service_forward()
     const bool in = run_setup.bmRequestType & 0x80;
     const bool ok = st == auth_pad::Status::Done;
     bool open;
+    if (!ok) ++failed;
     if (!ok) open = usbdev::stall_control(run_token);
     else if (in) open = usbdev::complete_in(run_token, data, length);
     else open = usbdev::complete_status(run_token);
-    ++forwarded;
+    if (ok) ++forwarded;
     console::log("proxy: %02X %02X %04X %04X %u: %s %u bytes in %lu us%s", run_setup.bmRequestType,
                  run_setup.bRequest, run_setup.wValue, run_setup.wIndex, run_setup.wLength,
                  ok ? (in ? "in" : "out") : "STALL", ok ? run_ask : 0u, static_cast<unsigned long>(us),
@@ -647,7 +751,7 @@ void service_speaker()
     if (!usable || pad_speaker_alt == want || board_running || board_waiting) return;
     if (board_failed && millis() - board_failed_ms < 1000) return;  // a failed request again a second later
     board_alt = want;
-    board_waiting = true;
+    queue_board_job(BoardJob::SpeakerAlt);
 }
 
 // The board stays on USB1 only while the pad it started with is there. The console authenticates a
@@ -745,6 +849,7 @@ void poll()
     if (reboot_requested && millis() - reboot_requested_ms >= 50) usbdev::reboot_to_bootloader();
     follow_pad();
     service_forward();
+    service_calibration();
     service_output();
     service_speaker();
     audio_relay::poll();
@@ -767,6 +872,84 @@ void poll()
 }
 
 uint32_t input_reports_sent() { return reports_sent; }
+
+uint32_t set_input(bool passthrough, const ds5e_state& state)
+{
+#if DS5E_HAVE_CAPTURE
+    const uint8_t next = static_cast<uint8_t>(published_index ^ 1);
+    Published& p = published[next];
+    p.state = state;
+    p.passthrough = passthrough;
+    p.version = ++published_version;
+    std::atomic_signal_fence(std::memory_order_seq_cst);  // the interrupts see it whole
+    published_index = next;
+    return p.version;
+#else
+    (void)passthrough;
+    (void)state;
+    return 0;
+#endif
+}
+
+bool input_sent(uint32_t& version, uint32_t& at_us)
+{
+#if DS5E_HAVE_CAPTURE
+    UsbIrqMask mask;
+    if (!sent_any) return false;
+    version = sent_version;
+    at_us = sent_at_us;
+    return true;
+#else
+    (void)version;
+    (void)at_us;
+    return false;
+#endif
+}
+
+bool pop_output_report(uint8_t* report, size_t& length)
+{
+#if DS5E_HAVE_CAPTURE
+    const uint8_t tail = link_output_tail;
+    if (tail == link_output_head) return false;
+    length = link_outputs[tail].length;
+    memcpy(report, link_outputs[tail].bytes, length);
+    std::atomic_signal_fence(std::memory_order_seq_cst);  // the interrupts see it whole
+    link_output_tail = static_cast<uint8_t>((tail + 1) % kLinkOutputs);
+    return true;
+#else
+    (void)report;
+    (void)length;
+    return false;
+#endif
+}
+
+uint16_t poll_interval_us()
+{
+#if DS5E_HAVE_CAPTURE
+    const uint32_t us = (poll_interval_x16 + 8) / 16;
+    return static_cast<uint16_t>(us < 0xFFFF ? us : 0xFFFF);
+#else
+    return 0;
+#endif
+}
+
+uint32_t requests_forwarded()
+{
+#if DS5E_HAVE_CAPTURE
+    return forwarded;
+#else
+    return 0;
+#endif
+}
+
+uint32_t requests_failed()
+{
+#if DS5E_HAVE_CAPTURE
+    return failed;
+#else
+    return 0;
+#endif
+}
 
 void inject_input(char kind)
 {
