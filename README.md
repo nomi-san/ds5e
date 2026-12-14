@@ -170,14 +170,29 @@ terminal and `ds5e-agent 127.0.0.1 --dev --pad 0` in another. Check the index wi
 `ds5e-agent --list-pads` first. The simulator prints button, D-pad and stick changes.
 
 On a board, `live` and `STATE accepted` describe the network session. The console can keep
-polling USB while ignoring changed reports. The agent, `monitor` and `pattern` each take over
-input, even when idle. Use `ds5e discover` to check for a session without opening one.
+polling USB while ignoring changed reports. In the default firmware, the agent, `monitor` and
+`pattern` each take over input, even when idle. Use `ds5e discover` to check for a session
+without opening one.
 
 For physical pass-through on a board already in development mode, close the agent or stop the
 command with Ctrl+C. Check that `ds5e discover` no longer shows `session`.
 If the pad is still unresponsive, reconnect the DualSense to the board's USB host port, wait for
 it to attach and press PS on the DualSense. A board configured with a key sends neutral input
 when there is no session.
+
+### Pass-through with a remote LED test
+
+Build the optional test image with `pio run -d firmware -e teensy41_right_led`. This build
+keeps the attached DualSense in control of USB input, even with an active network session or
+a configured key. The agent's D-pad Right lights the onboard LED, including up-right and
+down-right. Release, session close, failsafe or pad removal turns it off. The status blinks
+and development commands for changing, repeating or skipping input reports are disabled.
+
+With the board plugged into a PC, check `ds5e-agent --list-pads` and use `--pad N` to select
+the source gamepad. The board also appears as a DualSense. Press Right on the source and
+check the LED, then press Cross on the attached DualSense and check the PC's gamepad viewer.
+The remote state never enters a USB report, so `rx_to_usb_us` stays pending.
+Flash the default `teensy41` image to restore network input to the USB reports.
 
 ## Roadmap
 
