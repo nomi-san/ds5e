@@ -137,7 +137,7 @@ host                                          board
 
 ### 6.3 Ending a session
 
-- CLOSE ends the session; the board goes neutral at once.
+- CLOSE ends the session and clears the host's input at once (§7.6).
 - A valid OPEN from any host replaces the current session. The replaced host notices through RESYNC
   or missing STATUS.
 - A reboot ends the session. When a STATE or CLOSE arrives for a session the board does not have, it
@@ -239,8 +239,12 @@ away from the player: **x** points to the right, **y** out of the face (up), **z
 
 ### 7.6 Neutral state
 
-Sticks 128, triggers 0, `hat` 8, no buttons, no touch, `imu_source` 0. The board uses it before the
-first STATE of a session, after `failsafe_ms` without STATE, after CLOSE, and when there is no session.
+Sticks 128, triggers 0, `hat` 8, no buttons, no touch, `imu_source` 0. The session uses this state
+before its first STATE, after `failsafe_ms` without STATE and after CLOSE.
+
+With no session, a keyed board sends neutral input. In development mode (§10), the Teensy firmware
+passes through the attached DualSense's own reports while no session is open. A failsafe leaves
+the session open and keeps the output neutral in both modes.
 
 ---
 
@@ -350,8 +354,10 @@ otherwise, for the parts the host subscribed to. The SDK provides decoding helpe
 | 28 | 4 | `ctl_forwarded` | Console requests answered through the attached DualSense since boot |
 | 32 | 4 | `ctl_failed` | Console requests that could not be answered since boot |
 
-A host measures its input latency from `state_host_time_us`, the arrival time of the STATUS and
-`rx_to_usb_us`.
+A host estimates latency to the board's USB endpoint from `state_host_time_us`, the arrival time
+of the STATUS and `rx_to_usb_us`. The Teensy records the time when it queues the report.
+`rx_accepted` counts STATE messages accepted by the board. STATUS cannot confirm that a console
+acted on the report.
 
 ### 8.7 CLOSE (host → board, empty body, tagged) and RESYNC (board → host, empty body, untagged)
 

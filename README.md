@@ -1,18 +1,16 @@
 # ds5e
 
-**A Teensy 4.1 that a PlayStation 5 sees as a DualSense, driven from a PC over Ethernet.**
+**An experimental Teensy 4.1 controller adapter for driving a PlayStation 5 from a PC over Ethernet.**
 
-ds5e is a controller adapter. The console sees a DualSense on its USB port, while the input comes from
-a host on your network, for example a remote desktop host that streams the console through an HDMI
-capture device. A genuine DualSense of your own stays attached to the board's USB host port and answers
-everything the console asks of a controller; the board supplies only the input: sticks, buttons,
-triggers, touch and motion.
+The console sees a DualSense on its USB port. A genuine DualSense of your own stays attached to the
+board's USB host port and answers the console's requests. The board relays the speaker and haptics
+stream to that controller. A PC on your network can send stick positions, buttons, triggers, touch
+and motion to the board while streaming the console through an HDMI capture device.
 
-> **Status: early development.** The protocol core, the host SDK and a reference agent work and are
-> tested against a virtual board. The firmware has its USB setup mode, answers on Ethernet, and passes
-> the DualSense on its USB host port through to the USB host it poses to as a DualSense: requests,
-> input, output, and the speaker and haptics stream, checked with a PC and with a PS5. It takes no
-> input over the network yet. See the [roadmap](#roadmap).
+> **PS5 remote input is blocked.** The attached DualSense works in USB pass-through. The firmware
+> also receives network input, and a PC connected to the board's USB device port sees the changed
+> sticks and buttons. On the PS5, a remote PS press brought up the controller, but subsequent
+> remote input did not move the menu. [Testing and recovery](#testing-and-recovery)
 
 ## How it works
 
@@ -27,8 +25,8 @@ flowchart TD
   from the console through to it, byte for byte. Only the input fields of the input report change.
 - **Fast.** The console reads the controller every 4 ms; the board is designed to add about 2.5 ms on
   average to the input path.
-- **Authenticated.** Every packet carries an HMAC-SHA256 tag. Keys are written to a board only over
-  its USB port, so changing them takes physical access.
+- **Network authentication.** A configured key protects session traffic between the PC and the board
+  with HMAC-SHA256. Keys are written to a board only over its USB port.
 - **Many consoles.** One host can drive several boards; each board is one controller.
 
 ## Hardware
@@ -163,7 +161,23 @@ Keyboard presets (`ds5e-agent --list-keys` prints them in full):
 | Left stick up, down, left, right | Insert, Delete, `[`, `]` | T, G, F, H |
 | Right stick up, down, left, right | Page Up, Page Down, `-`, `=` | I, K, J, L |
 
-A short tap still reaches the console: every press lasts at least 60 ms.
+The agent holds each keyboard press for at least 60 ms.
+
+### Testing and recovery
+
+To check the gamepad and agent on one PC, run `ds5e sim --bind 127.0.0.1:9555 --dev` in one
+terminal and `ds5e-agent 127.0.0.1 --dev --pad 0` in another. Check the index with
+`ds5e-agent --list-pads` first. The simulator prints button, D-pad and stick changes.
+
+On a board, `live` and `STATE accepted` describe the network session. The console can keep
+polling USB while ignoring changed reports. The agent, `monitor` and `pattern` each take over
+input, even when idle. Use `ds5e discover` to check for a session without opening one.
+
+For physical pass-through on a board already in development mode, close the agent or stop the
+command with Ctrl+C. Check that `ds5e discover` no longer shows `session`.
+If the pad is still unresponsive, reconnect the DualSense to the board's USB host port, wait for
+it to attach and press PS on the DualSense. A board configured with a key sends neutral input
+when there is no session.
 
 ## Roadmap
 
