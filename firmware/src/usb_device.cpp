@@ -446,6 +446,23 @@ bool high_speed() { return USB1_PORTSC1 & USB_PORTSC1_HSP; }
 
 uint8_t configuration() { return current_configuration; }
 
+void detach()
+{
+    NVIC_DISABLE_IRQ(IRQ_USB1);
+    USB1_USBCMD &= ~USB_USBCMD_RS;  // in device mode the run bit holds the pull-up
+    USB1_ENDPTSETUPSTAT = USB1_ENDPTSETUPSTAT;
+    USB1_ENDPTCOMPLETE = USB1_ENDPTCOMPLETE;
+    USB1_ENDPTFLUSH = 0xFFFFFFFF;
+    current_configuration = 0;
+    control_seq = control_seq + 1;  // a deferred answer now finds the host gone
+    control_deferred = false;
+    ep0_notify = 0;
+    reset_endpoints();
+    NVIC_ENABLE_IRQ(IRQ_USB1);
+}
+
+void attach() { USB1_USBCMD |= USB_USBCMD_RS; }
+
 void configure_in(uint8_t ep, Type type, uint16_t max_packet, TransferCallback callback)
 {
     configure(ep, true, type, max_packet, callback);

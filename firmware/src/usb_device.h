@@ -57,6 +57,12 @@ void begin(const Callbacks& callbacks);
 bool high_speed();
 uint8_t configuration();
 
+// Takes the device off the bus: the pull-up goes off, so the host sees it unplugged, and every
+// endpoint and open request ends as at a bus reset. attach() puts it back on, and the host
+// enumerates it as a newly plugged device. From loop().
+void detach();
+void attach();
+
 // Endpoint setup; call from the configured() callback. A null callback means no completion events.
 void configure_in(uint8_t ep, Type type, uint16_t max_packet, TransferCallback callback);
 void configure_out(uint8_t ep, Type type, uint16_t max_packet, TransferCallback callback);
