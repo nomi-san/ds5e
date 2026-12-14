@@ -7,7 +7,7 @@
 // reports and its speaker stream (speaker and haptics, audio_relay.cpp) to the pad, whose speaker
 // interface follows the host's alternate setting. Without the pad, input reports are neutral,
 // feature reports are not answered and the speaker stream is dropped. The microphone stays local:
-// silence.
+// silence. A board that started with a pad leaves the bus while it is away (follow_pad()).
 #include "ds5_mirror.h"
 
 #include <Arduino.h>
@@ -650,6 +650,37 @@ void service_speaker()
     board_waiting = true;
 }
 
+// The board stays on USB1 only while the pad it started with is there. The console authenticates a
+// controller when it attaches, through the pad, and a pad that came back (unplugged, or its supply
+// dipped) has lost what it agreed with the console, which keeps the old session. So the board leaves
+// the bus when the pad goes, or comes back between two passes, and returns as a newly plugged
+// controller once the pad is claimed again.
+constexpr uint32_t kOffBusMs = 500;  // long enough for any host to see the unplug
+bool     follow_pad_presence;      // the board started with a pad
+uint32_t bus_claim;                // the pad claim the host's attachment belongs to
+bool     off_bus;
+uint32_t off_bus_ms;
+
+void follow_pad()
+{
+    if (!follow_pad_presence) return;
+    const bool present = auth_pad::present();
+    const uint32_t claims = auth_pad::claims();
+    if (!off_bus) {
+        if (present && claims == bus_claim) return;
+        usbdev::detach();
+        off_bus = true;
+        off_bus_ms = millis();
+        console::log("usb: off the bus until the pad is back");
+        return;
+    }
+    if (!present || millis() - off_bus_ms < kOffBusMs) return;
+    bus_claim = claims;
+    off_bus = false;
+    usbdev::attach();
+    console::log("usb: on the bus again with the pad: the host sees a newly plugged controller");
+}
+
 void service_output()
 {
     if (!pending_output_ready) return;
@@ -698,6 +729,8 @@ bool begin()
     callbacks.configured = configured;
     callbacks.alternate = alternate;
     auth_pad::set_input_listener(pad_input_arrived);
+    follow_pad_presence = auth_pad::present();
+    bus_claim = auth_pad::claims();
     usbdev::begin(callbacks);
     return true;
 #else
@@ -710,6 +743,7 @@ void poll()
 #if DS5E_HAVE_CAPTURE
     // Let the status stage of the debug request finish before the bootloader takes USB1.
     if (reboot_requested && millis() - reboot_requested_ms >= 50) usbdev::reboot_to_bootloader();
+    follow_pad();
     service_forward();
     service_output();
     service_speaker();
