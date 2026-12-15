@@ -9,6 +9,7 @@
 
 #include "auth_pad.h"
 #include "console.h"
+#include "ds5_mirror.h"
 #include "pico/time.h"
 #include "w5500.h"
 
@@ -115,6 +116,12 @@ void serve_pad(uint32_t now_us)
     const size_t   n = datagram.length;
     const uint8_t  kind = n ? d[0] : '?';
 
+    if (kind == 'B') {
+        answer_pad(datagram.from, 'B', kPadOk, nullptr, 0, now_us);
+        ds5::request_reboot();
+        return;
+    }
+
     if (kind == '?') {
         char buf[128];
         const int len = snprintf(buf, sizeof(buf), "present=%u vid=%04x pid=%04x if=%u in=%lu out=%lu",
@@ -162,7 +169,7 @@ void serve_pad(uint32_t now_us)
             answer_pad(datagram.from, 'C', kPadBadRequest, nullptr, 0, now_us);
             return;
         }
-        if (pad_waiting) {
+        if (pad_waiting || ds5::control_busy()) {
             answer_pad(datagram.from, 'C', kPadBusy, nullptr, 0, now_us);
             return;
         }

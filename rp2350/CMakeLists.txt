@@ -66,10 +66,11 @@ add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../firmware/lib/net" "${CMAKE_CURREN
 set(DS5E_RP2350_SOURCES
     src/auth_pad.cpp
     src/console.cpp
+    src/ds5_mirror.cpp
     src/identity.cpp
     src/main.cpp
     src/network.cpp
-    src/usb_cdc_boot.cpp
+    src/usb_device.cpp
     src/w5500.cpp)
 
 add_executable(ds5e_rp2350 ${DS5E_RP2350_SOURCES})
@@ -86,9 +87,10 @@ target_link_libraries(ds5e_rp2350 PRIVATE
     pico_unique_id
     pico_bootrom
     hardware_clocks
+    hardware_irq
+    hardware_resets
     hardware_spi
     hardware_uart
-    tinyusb_device
     tinyusb_host
     tinyusb_pico_pio_usb)
 

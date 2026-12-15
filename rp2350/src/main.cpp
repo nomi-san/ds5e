@@ -1,5 +1,5 @@
-// ds5e RP2350 firmware (R1): Core 1 Pico-PIO-USB host + Core 0 W5500 MACRAW & TinyUSB CDC boot.
-// MIT License.
+// ds5e RP2350 firmware (R2): Full-Speed DualSense transparent proxy on native USB (Core 0)
+// + Pico-PIO-USB host (Core 1) + W5500 MACRAW Ethernet. MIT License.
 #include <ds5e/protocol.h>
 #include <ds5e/setup.hpp>
 #include <ds5e/sha256.hpp>
@@ -9,13 +9,14 @@
 #include "auth_pad.h"
 #include "board_pins.h"
 #include "console.h"
+#include "ds5_mirror.h"
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "identity.h"
 #include "network.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
-#include "usb_cdc_boot.h"
+#include "usb_device.h"
 #include "w5500.h"
 
 namespace {
@@ -99,15 +100,16 @@ int main()
     identity::mac(mac);
     const uint64_t bid = identity::board_id();
 
-    console::log("ds5e rp2350 R1 host | sys_clk=%lu kHz | board=%08lx%08lx",
+    console::log("ds5e rp2350 R2 proxy | sys_clk=%lu kHz | board=%08lx%08lx",
                  static_cast<unsigned long>(clock_get_hz(clk_sys) / 1000u),
                  static_cast<unsigned long>(bid >> 32),
                  static_cast<unsigned long>(bid & 0xFFFFFFFFu));
     run_protocol_selftest();
 
-    // Start Core 1 PIO-USB host first, then Core 0 native USB device and Ethernet.
+    // Start Core 1 PIO-USB host, Core 0 native USB device mirror (stayed detached until pad descriptors arrive),
+    // and W5500 MACRAW Ethernet.
     auth_pad::begin();
-    usb_cdc_boot::begin();
+    ds5::begin();
 
     const ds5e::BoardSetup setup = load_bringup_setup();
     network::begin(setup, mac);
@@ -116,21 +118,23 @@ int main()
     bool     led_on = true;
 
     while (true) {
-        usb_cdc_boot::poll();
         auth_pad::poll();
+        ds5::poll();
         network::poll();
         console::poll();
 
-        if (usb_cdc_boot::reboot_requested()) {
-            console::log("boot: entering USB BOOTSEL");
+        if (ds5::reboot_requested()) {
+            console::log("boot: entering USB BOOTSEL (0xDB)");
             console::flush();
             auth_pad::stop();
+            usbdev::detach();
             w5500::stop();
             reset_usb_boot(0, 0);
         }
 
         const uint32_t now_us = time_us_32();
-        const uint32_t period_us = auth_pad::present() ? 1'000'000u : 250'000u;
+        const uint32_t period_us = (usbdev::configuration() != 0) ? 1'000'000u
+                                                                  : (auth_pad::present() ? 400'000u : 150'000u);
         if (static_cast<uint32_t>(now_us - last_blink_us) >= period_us) {
             last_blink_us = now_us;
             led_on = !led_on;
