@@ -1,0 +1,243 @@
+// Ethernet networking glue: W5500 MACRAW + ds5e::net::Stack + dev services. MIT License.
+#include "network.h"
+
+#include <ds5e/net.hpp>
+#include <ds5e/protocol.h>
+#include <new>
+#include <stdio.h>
+#include <string.h>
+
+#include "console.h"
+#include "pico/time.h"
+#include "w5500.h"
+
+namespace network {
+namespace {
+
+using ds5e::net::Stack;
+
+constexpr uint32_t kLogLeaseUs = 60'000'000;
+constexpr size_t   kLogSubscribers = 2;
+constexpr int      kLogLinesPerPoll = 2;
+constexpr int      kFramesPerPoll = 8;
+constexpr uint32_t kReportIntervalUs = 10'000'000;
+
+struct Subscriber {
+    ds5e::Endpoint to;
+    uint32_t       until_us = 0;
+    uint32_t       next_line = 0;
+    bool           active = false;
+};
+
+alignas(Stack) uint8_t stack_storage[sizeof(Stack)];
+Stack*                 stack = nullptr;
+bool                   development = false;
+Subscriber             subscribers[kLogSubscribers];
+ds5e::net::Datagram    datagram;
+uint32_t               next_report_us = 0;
+uint32_t               reported_activity = 0;
+
+uint32_t ip_of(const uint8_t a[4])
+{
+    return (static_cast<uint32_t>(a[0]) << 24) | (static_cast<uint32_t>(a[1]) << 16) |
+           (static_cast<uint32_t>(a[2]) << 8) | a[3];
+}
+
+const char* dotted(char* out, uint32_t ip)
+{
+    snprintf(out, 16, "%lu.%lu.%lu.%lu",
+             static_cast<unsigned long>((ip >> 24) & 0xFFu),
+             static_cast<unsigned long>((ip >> 16) & 0xFFu),
+             static_cast<unsigned long>((ip >> 8) & 0xFFu),
+             static_cast<unsigned long>(ip & 0xFFu));
+    return out;
+}
+
+void transmit_queued()
+{
+    while (uint8_t* buffer = w5500::transmit_buffer()) {
+        const size_t n = stack->poll_transmit(buffer, w5500::kBufferSize);
+        if (!n) return;
+        w5500::transmit(n);
+    }
+}
+
+void subscribe(const ds5e::Endpoint& from, uint32_t now_us)
+{
+    Subscriber* slot = nullptr;
+    for (Subscriber& s : subscribers) {
+        if (s.active && s.to == from) slot = &s;
+    }
+    const bool renewal = slot != nullptr;
+    for (Subscriber& s : subscribers) {
+        if (!slot && !s.active) slot = &s;
+    }
+    if (!slot) {
+        slot = &subscribers[0];
+        for (Subscriber& s : subscribers) {
+            if (static_cast<int32_t>(s.until_us - slot->until_us) < 0) slot = &s;
+        }
+    }
+    slot->to = from;
+    slot->until_us = now_us + kLogLeaseUs;
+    slot->active = true;
+    if (!renewal) {
+        slot->next_line = console::oldest_number();
+        char ip[16];
+        console::log("log: %s:%u subscribed", dotted(ip, from.ip), slot->to.port);
+    }
+}
+
+void send_logs(uint32_t now_us)
+{
+    if (!development || !stack->link_up()) return;
+    int sent = 0;
+    for (Subscriber& s : subscribers) {
+        if (!s.active) continue;
+        if (static_cast<int32_t>(now_us - s.until_us) >= 0) {
+            s.active = false;
+            continue;
+        }
+        const uint32_t oldest = console::oldest_number();
+        if (s.next_line < oldest) s.next_line = oldest;
+        while (sent < kLogLinesPerPoll && stack->queued() == 0 && s.next_line < console::next_number()) {
+            const char* text = nullptr;
+            size_t      len = 0;
+            if (!console::line(s.next_line, text, len)) break;
+            if (!stack->send_udp(kLogPort, s.to, text, len, now_us)) break;
+            transmit_queued();
+            ++s.next_line;
+            ++sent;
+        }
+    }
+}
+
+void log_link(const w5500::Link& l)
+{
+    if (l.up) {
+        console::log("net: link up %s Mbps %s duplex", l.speed_100 ? "100" : "10", l.full_duplex ? "full" : "half");
+    } else {
+        console::log("net: link down");
+    }
+}
+
+}  // namespace
+
+void begin(const ds5e::BoardSetup& setup, const uint8_t mac[6])
+{
+    const uint32_t addr = ip_of(setup.config.address);
+    if (!addr) {
+        console::log("net: off (no address configured)");
+        return;
+    }
+
+    ds5e::net::Config cfg = {};
+    memcpy(cfg.mac, mac, sizeof(cfg.mac));
+    cfg.address = addr;
+    cfg.netmask = ip_of(setup.config.netmask);
+    cfg.gateway = ip_of(setup.config.gateway);
+
+    stack = new (stack_storage) Stack(cfg);
+    development = setup.config.auth_mode == DS5E_AUTH_NONE;
+    if (development) {
+        stack->listen(kEchoPort);
+        stack->listen(kLogPort);
+    }
+
+    w5500::begin(mac);
+    if (w5500::state() != w5500::State::Running) {
+        console::log("net: W5500 not found (VERSIONR=0x%02x)", w5500::chip_version());
+        stack = nullptr;
+        return;
+    }
+
+    char ip_str[16], mask_str[16], gw_str[16];
+    console::log("net: W5500 v0x%02x MACRAW %s/%s gw %s mac %02x:%02x:%02x:%02x:%02x:%02x%s",
+                 w5500::chip_version(),
+                 dotted(ip_str, cfg.address),
+                 dotted(mask_str, cfg.netmask),
+                 dotted(gw_str, cfg.gateway),
+                 mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                 development ? " (dev: echo 7, log 9556)" : "");
+
+    const uint32_t now_us = time_us_32();
+    if (w5500::link().up) {
+        log_link(w5500::link());
+        stack->set_link(true, now_us);
+        transmit_queued();
+    }
+    next_report_us = now_us + kReportIntervalUs;
+}
+
+void poll()
+{
+    if (!stack) return;
+    const uint32_t now_us = time_us_32();
+
+    if (w5500::poll(now_us)) {
+        const w5500::Link& l = w5500::link();
+        log_link(l);
+        stack->set_link(l.up, now_us);
+        transmit_queued();
+    }
+
+    for (int i = 0; i < kFramesPerPoll; ++i) {
+        const uint8_t* frame = nullptr;
+        const size_t   len = w5500::receive(frame);
+        if (!len) break;
+        stack->handle_frame(frame, len, now_us);
+        w5500::release();
+        transmit_queued();
+    }
+
+    uint32_t deadline_us = 0;
+    if (stack->poll_timeout(deadline_us) && static_cast<int32_t>(now_us - deadline_us) >= 0) {
+        stack->handle_timeout(now_us);
+        transmit_queued();
+    }
+
+    while (stack->poll_datagram(datagram)) {
+        if (development && datagram.port == kEchoPort) {
+            stack->send_udp(kEchoPort, datagram.from, datagram.data, datagram.length, now_us);
+            transmit_queued();
+        } else if (development && datagram.port == kLogPort) {
+            subscribe(datagram.from, now_us);
+        }
+    }
+
+    ds5e::net::Event ev;
+    while (stack->poll_event(ev)) {
+        char ip_str[16];
+        if (ev.kind == ds5e::net::EventKind::AddressConflict) {
+            console::log("net: address conflict %s with %02x:%02x:%02x:%02x:%02x:%02x",
+                         dotted(ip_str, ev.ip),
+                         ev.mac[0], ev.mac[1], ev.mac[2], ev.mac[3], ev.mac[4], ev.mac[5]);
+        } else {
+            console::log("net: %s did not answer ARP", dotted(ip_str, ev.ip));
+        }
+    }
+
+    send_logs(now_us);
+
+    if (static_cast<int32_t>(now_us - next_report_us) >= 0) {
+        next_report_us = now_us + kReportIntervalUs;
+        const ds5e::net::Counters& c = stack->counters();
+        const w5500::Counters      wc = w5500::counters();
+        const uint32_t             activity = c.arp_answered + c.icmp_echoes + c.udp_in;
+        if (activity != reported_activity) {
+            reported_activity = activity;
+            console::log("net: rx=%lu tx=%lu arp=%lu icmp=%lu udp_in=%lu udp_out=%lu drop=%lu/%lu qfull=%lu",
+                         static_cast<unsigned long>(wc.rx_ok),
+                         static_cast<unsigned long>(wc.tx_ok),
+                         static_cast<unsigned long>(c.arp_answered),
+                         static_cast<unsigned long>(c.icmp_echoes),
+                         static_cast<unsigned long>(c.udp_in),
+                         static_cast<unsigned long>(c.udp_out),
+                         static_cast<unsigned long>(wc.rx_dropped),
+                         static_cast<unsigned long>(wc.tx_dropped),
+                         static_cast<unsigned long>(c.queue_full));
+        }
+    }
+}
+
+}  // namespace network
