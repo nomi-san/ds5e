@@ -1,4 +1,4 @@
-// Ethernet networking glue: W5500 MACRAW + ds5e::net::Stack + dev services. MIT License.
+// Ethernet networking glue: W5500 MACRAW + ds5e::net::Stack + host_link + dev services. MIT License.
 #include "network.h"
 
 #include <ds5e/net.hpp>
@@ -10,7 +10,9 @@
 #include "auth_pad.h"
 #include "console.h"
 #include "ds5_mirror.h"
+#include "host_link.h"
 #include "pico/time.h"
+#include "setup_mode.h"
 #include "w5500.h"
 
 namespace network {
@@ -44,6 +46,9 @@ bool           pad_request_in = false;
 ds5e::Endpoint pad_requester;
 uint8_t        pad_reply[2 + auth_pad::kMaxControl];
 
+uint16_t link_port = 0;
+uint32_t link_unsent = 0;
+
 uint32_t ip_of(const uint8_t a[4])
 {
     return (static_cast<uint32_t>(a[0]) << 24) | (static_cast<uint32_t>(a[1]) << 16) |
@@ -71,6 +76,16 @@ void transmit_queued()
         const size_t n = stack->poll_transmit(buffer, w5500::kBufferSize);
         if (!n) return;
         w5500::transmit(n);
+    }
+}
+
+void send_link(uint32_t now_us)
+{
+    if (!link_port) return;
+    ds5e::Transmit t;
+    while (host_link::poll_transmit(t)) {
+        if (!stack->send_udp(link_port, t.to, t.data, t.length, now_us)) ++link_unsent;
+        transmit_queued();
     }
 }
 
@@ -119,6 +134,7 @@ void serve_pad(uint32_t now_us)
     if (kind == 'B') {
         answer_pad(datagram.from, 'B', kPadOk, nullptr, 0, now_us);
         ds5::request_reboot();
+        setup_mode::request_bootloader();
         return;
     }
 
@@ -141,7 +157,7 @@ void serve_pad(uint32_t now_us)
         return;
     }
 
-    if (kind == 'I') {
+    if (kind == 'I' && n == 1) {
         uint8_t report[8 + auth_pad::kInputSize] = {};
         size_t  rlen = 0;
         if (!auth_pad::latest_input(report + 8, rlen)) {
@@ -154,21 +170,19 @@ void serve_pad(uint32_t now_us)
         return;
     }
 
-    if (kind == 'O') {
-        if (n < 2 || n - 1 > auth_pad::kInputSize) {
-            answer_pad(datagram.from, 'O', kPadBadRequest, nullptr, 0, now_us);
-            return;
-        }
-        const bool ok = auth_pad::send_output(d + 1, n - 1);
-        answer_pad(datagram.from, 'O', ok ? kPadOk : kPadBusy, nullptr, 0, now_us);
+    if (!ds5::kPassthroughOnly && (kind == 'D' || kind == 'K') && n == 1) {
+        ds5::inject_input(static_cast<char>(kind));
+        answer_pad(datagram.from, kind, kPadOk, nullptr, 0, now_us);
         return;
     }
 
-    if (kind == 'C') {
-        if (n < 9) {
-            answer_pad(datagram.from, 'C', kPadBadRequest, nullptr, 0, now_us);
-            return;
-        }
+    if (!ds5::kPassthroughOnly && kind == 'O' && n == 5) {
+        ds5::overlay_stick(d[1], d[2], static_cast<uint16_t>(d[3] | (static_cast<uint16_t>(d[4]) << 8)));
+        answer_pad(datagram.from, 'O', kPadOk, nullptr, 0, now_us);
+        return;
+    }
+
+    if (kind == 'C' && n >= 9) {
         if (pad_waiting || ds5::control_busy()) {
             answer_pad(datagram.from, 'C', kPadBusy, nullptr, 0, now_us);
             return;
@@ -212,6 +226,23 @@ void finish_pad_control(uint32_t now_us)
     }
 }
 
+void serve(uint32_t now_us)
+{
+    while (stack->poll_datagram(datagram)) {
+        if (link_port && datagram.port == link_port) {
+            host_link::handle(datagram.from, datagram.data, datagram.length, now_us);
+            send_link(now_us);
+        } else if (development && datagram.port == kEchoPort) {
+            stack->send_udp(kEchoPort, datagram.from, datagram.data, datagram.length, now_us);
+            transmit_queued();
+        } else if (development && datagram.port == kLogPort) {
+            subscribe(datagram.from, now_us);
+        } else if (development && datagram.port == kPadPort) {
+            serve_pad(now_us);
+        }
+    }
+}
+
 void send_logs(uint32_t now_us)
 {
     if (!development || !stack->link_up()) return;
@@ -249,15 +280,14 @@ void log_link(const w5500::Link& l)
 
 void begin(const ds5e::BoardSetup& setup, const uint8_t mac[6])
 {
-    const uint32_t addr = ip_of(setup.config.address);
-    if (!addr) {
-        console::log("net: off (no address configured)");
+    if (!setup.set_up()) {
+        console::log("net: not set up, Ethernet stays off");
         return;
     }
 
     ds5e::net::Config cfg = {};
     memcpy(cfg.mac, mac, sizeof(cfg.mac));
-    cfg.address = addr;
+    cfg.address = ip_of(setup.config.address);
     cfg.netmask = ip_of(setup.config.netmask);
     cfg.gateway = ip_of(setup.config.gateway);
 
@@ -294,6 +324,13 @@ void begin(const ds5e::BoardSetup& setup, const uint8_t mac[6])
     next_report_us = now_us + kReportIntervalUs;
 }
 
+void open_link(uint16_t port)
+{
+    if (!stack || !port) return;
+    link_port = port;
+    stack->listen(port);
+}
+
 void poll()
 {
     if (!stack) return;
@@ -312,26 +349,24 @@ void poll()
         if (!len) break;
         stack->handle_frame(frame, len, now_us);
         w5500::release();
+        serve(now_us);
         transmit_queued();
     }
 
     uint32_t deadline_us = 0;
-    if (stack->poll_timeout(deadline_us) && static_cast<int32_t>(now_us - deadline_us) >= 0) {
+    if (stack->poll_timeout(deadline_us) && ds5e::time_reached(now_us, deadline_us)) {
         stack->handle_timeout(now_us);
         transmit_queued();
     }
 
-    finish_pad_control(now_us);
+    if (link_port) {
+        host_link::poll(now_us);
+        send_link(now_us);
+    }
 
-    while (stack->poll_datagram(datagram)) {
-        if (development && datagram.port == kEchoPort) {
-            stack->send_udp(kEchoPort, datagram.from, datagram.data, datagram.length, now_us);
-            transmit_queued();
-        } else if (development && datagram.port == kLogPort) {
-            subscribe(datagram.from, now_us);
-        } else if (development && datagram.port == kPadPort) {
-            serve_pad(now_us);
-        }
+    if (development) {
+        finish_pad_control(now_us);
+        send_logs(now_us);
     }
 
     ds5e::net::Event ev;
@@ -345,8 +380,6 @@ void poll()
             console::log("net: %s did not answer ARP", dotted(ip_str, ev.ip));
         }
     }
-
-    send_logs(now_us);
 
     if (static_cast<int32_t>(now_us - next_report_us) >= 0) {
         next_report_us = now_us + kReportIntervalUs;

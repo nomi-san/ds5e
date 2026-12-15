@@ -1,10 +1,14 @@
-// Dynamic DualSense Full-Speed transparent proxy on native RP2350 USB device. MIT License.
+// Dynamic DualSense Full-Speed proxy on native RP2350 USB device. MIT License.
 #include "ds5_mirror.h"
 
+#include <atomic>
+#include <ds5e/input_report.hpp>
 #include <string.h>
 
 #include "auth_pad.h"
+#include "board_pins.h"
 #include "console.h"
+#include "hardware/gpio.h"
 #include "hardware/irq.h"
 #include "pico/time.h"
 #include "usb_device.h"
@@ -23,6 +27,22 @@ constexpr uint16_t kRebootMagic = 0x5E45u;
 constexpr uint8_t  kSpeakerInterface = 1;
 constexpr uint8_t  kMicInterface = 2;
 constexpr uint16_t kMicSilenceBytes = 192;  // 48 kHz x 2 ch x 16-bit
+constexpr uint32_t kOffBusUs = 500'000u;    // stay detached >= 500 ms so host sees clean unplug
+
+class UsbIrqLock {
+public:
+    UsbIrqLock() : enabled_(irq_is_enabled(USBCTRL_IRQ))
+    {
+        if (enabled_) irq_set_enabled(USBCTRL_IRQ, false);
+    }
+    ~UsbIrqLock()
+    {
+        if (enabled_) irq_set_enabled(USBCTRL_IRQ, true);
+    }
+
+private:
+    bool enabled_;
+};
 
 // Cached descriptors fetched live from the attached DualSense.
 struct DescriptorCache {
@@ -82,6 +102,7 @@ enum class FetchStep : uint8_t {
     Str2,
     Str3,
     HidReport,
+    Calib,
     Done,
 };
 
@@ -112,20 +133,26 @@ struct ActiveCtrl {
 ForwardCtrl fwd = {};
 ActiveCtrl  run = {};
 
-class UsbIrqLock {
-public:
-    UsbIrqLock() : enabled_(irq_is_enabled(USBCTRL_IRQ))
-    {
-        if (enabled_) irq_set_enabled(USBCTRL_IRQ, false);
-    }
-    ~UsbIrqLock()
-    {
-        if (enabled_) irq_set_enabled(USBCTRL_IRQ, true);
-    }
-
-private:
-    bool enabled_;
+// Host-published controller state (written in poll(), read in USBCTRL_IRQ / feed_input_report()).
+struct Published {
+    ds5e_state state;
+    bool       passthrough;
+    uint32_t   version;
 };
+
+Published           published[2] = {{{}, true, 0}, {{}, true, 0}};
+volatile uint8_t    published_index = 0;
+uint32_t            published_version = 0;
+ds5e::InputComposer composer;
+volatile uint32_t   sent_version = 0;
+volatile uint32_t   sent_at_us = 0;
+volatile bool       sent_any = false;
+uint8_t             last_sent_rep[auth_pad::kInputSize] = {};
+uint16_t            last_sent_len = 0;
+volatile char       inject_cmd = 0;
+volatile uint32_t   overlay_until_us = 0;
+volatile uint8_t    overlay_x = 0x80;
+volatile uint8_t    overlay_y = 0x80;
 
 // Output report ring buffer (EP 0x03 OUT IRQ -> main loop -> auth_pad::send_output).
 constexpr size_t kOutQueueSize = 8;
@@ -133,9 +160,19 @@ struct OutItem {
     uint8_t data[auth_pad::kInputSize];
     uint8_t len;
 };
+
 OutItem          out_q[kOutQueueSize];
 volatile uint8_t out_head = 0;
 volatile uint8_t out_tail = 0;
+
+// Console output report ring for host_link FEEDBACK.
+OutItem          link_out_q[kOutQueueSize];
+volatile uint8_t link_out_head = 0;
+volatile uint8_t link_out_tail = 0;
+volatile uint32_t link_out_lost = 0;
+
+// Peak absolute haptic amplitudes (channels 2 and 3 of 4-ch 48 kHz 16-bit speaker ISO OUT).
+volatile uint16_t haptic_peak[2] = {0, 0};
 
 // Runtime counters & timing.
 volatile bool     want_reboot = false;
@@ -155,6 +192,8 @@ uint32_t last_pad_input_count = 0;
 uint8_t  mic_silence[kMicSilenceBytes] = {};
 uint32_t next_stats_us = 0;
 bool     attached_to_host = false;
+bool     wait_off_bus = false;
+uint32_t off_bus_us = 0;
 
 void parse_config_endpoints()
 {
@@ -206,16 +245,68 @@ void parse_config_endpoints()
     }
 }
 
+void track_haptics(const uint8_t* data, uint16_t len)
+{
+    // DualSense USB audio OUT: 4 channels x 16-bit signed LE (8 bytes/sample); ch 2 & 3 are L/R haptics.
+    constexpr size_t kFrameBytes = 8;
+    const size_t     frames = len / kFrameBytes;
+    uint16_t         p0 = haptic_peak[0];
+    uint16_t         p1 = haptic_peak[1];
+    for (size_t i = 0; i < frames; ++i) {
+        int16_t s[2];
+        memcpy(s, data + i * kFrameBytes + 4u, sizeof(s));
+        const uint16_t a0 = static_cast<uint16_t>(s[0] < 0 ? -static_cast<int32_t>(s[0]) : s[0]);
+        const uint16_t a1 = static_cast<uint16_t>(s[1] < 0 ? -static_cast<int32_t>(s[1]) : s[1]);
+        if (a0 > p0) p0 = a0;
+        if (a1 > p1) p1 = a1;
+    }
+    haptic_peak[0] = p0;
+    haptic_peak[1] = p1;
+}
+
+// Must only be called with USBCTRL_IRQ disabled (or inside USBCTRL_IRQ).
 void feed_input_report()
 {
     if (usbdev::configuration() == 0 || usbdev::in_busy(desc.ep_in)) return;
-    uint8_t  rep[auth_pad::kInputSize];
-    size_t   len = 0;
-    uint32_t skipped = 0;
-    if (auth_pad::newer_input(last_pad_input_count, rep, len, skipped)) {
+
+    const Published& in = published[published_index];
+    uint8_t          rep[auth_pad::kInputSize];
+    size_t           len = 0;
+
+    if (!kPassthroughOnly && inject_cmd == 'D' && last_sent_len > 0) {
+        inject_cmd = 0;
+        len = last_sent_len;
+        memcpy(rep, last_sent_rep, len);
+    } else {
+        uint32_t skipped = 0;
+        if (!auth_pad::newer_input(last_pad_input_count, rep, len, skipped)) return;
         if (skipped) in_skips = in_skips + skipped;
-        if (usbdev::transmit(desc.ep_in, rep, static_cast<uint16_t>(len))) {
-            in_sent = in_sent + 1u;
+        if (!kPassthroughOnly && inject_cmd == 'K') {
+            inject_cmd = 0;
+            return;
+        }
+    }
+
+    if (!kPassthroughOnly && !in.passthrough && len == ds5e::kInputReportSize) {
+        composer.apply(in.state, rep);
+    }
+    if (!kPassthroughOnly && overlay_until_us != 0 && len >= 3) {
+        if (static_cast<int32_t>(time_us_32() - overlay_until_us) < 0) {
+            rep[1] = overlay_x;
+            rep[2] = overlay_y;
+        } else {
+            overlay_until_us = 0;
+        }
+    }
+
+    if (usbdev::transmit(desc.ep_in, rep, static_cast<uint16_t>(len))) {
+        in_sent = in_sent + 1u;
+        memcpy(last_sent_rep, rep, len);
+        last_sent_len = static_cast<uint16_t>(len);
+        if (!kPassthroughOnly && !in.passthrough && (!sent_any || sent_version != in.version)) {
+            sent_version = in.version;
+            sent_at_us = time_us_32();
+            sent_any = true;
         }
     }
 }
@@ -248,18 +339,35 @@ void on_out_done(uint8_t ep, const uint8_t* data, uint16_t len)
 {
     if (ep == desc.ep_out) {
         out_rx = out_rx + 1u;
+        const uint16_t n = (len > auth_pad::kInputSize) ? auth_pad::kInputSize : len;
+
+        // Forward to the attached DualSense.
         const uint8_t next = static_cast<uint8_t>((out_head + 1u) % kOutQueueSize);
         if (next == out_tail) {
             out_dropped = out_dropped + 1u;
         } else {
-            const uint16_t n = (len > auth_pad::kInputSize) ? auth_pad::kInputSize : len;
             memcpy(out_q[out_head].data, data, n);
             out_q[out_head].len = static_cast<uint8_t>(n);
             out_head = next;
         }
+
+        // Also hand a copy to host_link for FEEDBACK.
+        const uint8_t lhead = link_out_head;
+        const uint8_t lnext = static_cast<uint8_t>((lhead + 1u) % kOutQueueSize);
+        if (lnext == link_out_tail) {
+            link_out_lost = link_out_lost + 1u;
+        } else {
+            memcpy(link_out_q[lhead].data, data, n);
+            link_out_q[lhead].len = static_cast<uint8_t>(n);
+            link_out_head = lnext;
+        }
+
         usbdev::receive(desc.ep_out, desc.mps_out);
     } else if (ep == desc.ep_speaker) {
         spk_packets = spk_packets + 1u;
+        if (data != nullptr && len >= 8) {
+            track_haptics(data, len);
+        }
         usbdev::receive(desc.ep_speaker, desc.mps_speaker);
     }
 }
@@ -387,7 +495,7 @@ void on_control_out(const usbdev::Setup& s, const uint8_t* data, uint16_t length
 }
 
 //--------------------------------------------------------------------
-// Live descriptor fetcher (Core 0 main loop, before USB device attach)
+// Live descriptor + IMU calibration fetcher (Core 0 main loop)
 //--------------------------------------------------------------------
 
 void start_fetch_request(uint8_t bm, uint8_t req, uint16_t val, uint16_t idx, uint16_t len)
@@ -452,6 +560,10 @@ void poll_descriptor_fetch()
             start_fetch_request(0x81, 0x06, 0x2200, desc.hid_if, rlen);
             break;
         }
+        case FetchStep::Calib:
+            start_fetch_request(0xA1, 0x01, static_cast<uint16_t>(0x0300u | ds5e::kCalibrationReportId),
+                                desc.hid_if, ds5e::kCalibrationReportSize);
+            break;
         default:
             break;
         }
@@ -541,16 +653,26 @@ void poll_descriptor_fetch()
         if (!ok || len > sizeof(desc.rdesc)) { fetch_step = FetchStep::Idle; console::log("mirror: rdesc failed"); return; }
         memcpy(desc.rdesc, data, len);
         desc.rdesc_len = len;
+        fetch_step = FetchStep::Calib;
+        break;
+    case FetchStep::Calib: {
+        ds5e::ImuCalibration cal;
+        const bool parsed = ok && cal.parse(data, len);
+        if (parsed) {
+            UsbIrqLock lock;
+            composer.set_calibration(cal);
+        }
         desc.ready = true;
         fetch_step = FetchStep::Done;
-        console::log("mirror: ready cfg=%uB rdesc=%uB hid_if=%u in=0x%02x out=0x%02x spk=0x%02x/%u mic=0x%02x/%u -> attach",
-                     desc.cfg_len, desc.rdesc_len, desc.hid_if,
+        console::log("mirror: ready cfg=%uB rdesc=%uB cal=%s hid_if=%u in=0x%02x out=0x%02x spk=0x%02x/%u mic=0x%02x/%u -> attach",
+                     desc.cfg_len, desc.rdesc_len, parsed ? "pad" : "nominal", desc.hid_if,
                      desc.ep_in | 0x80u, desc.ep_out,
                      desc.ep_speaker, desc.mps_speaker,
                      desc.ep_mic | 0x80u, desc.mps_mic);
         usbdev::attach();
         attached_to_host = true;
         break;
+    }
     default:
         break;
     }
@@ -565,7 +687,6 @@ void log_forwarded_ctrl(const ActiveCtrl& ac, bool ok, const uint8_t* data, uint
     const bool    is_in = (s.bmRequestType & 0x80u) != 0;
 
     if (ifn == desc.hid_if && (s.bRequest == 0x01u || s.bRequest == 0x09u)) {
-        // Log HID GET_REPORT / SET_REPORT (especially auth F0/F1/F2/F4/F5 and calibration/pairing).
         if (is_in && ok && rid == 0xF2u && len >= 3 && data != nullptr) {
             console::log("ctrl: GET F2 -> %uB [f2 %02x %02x] (%lu us)",
                          len, data[1], data[2], static_cast<unsigned long>(dt_us));
@@ -643,25 +764,17 @@ void poll_forwarded_ctrl()
     }
 }
 
-void drain_usb_events()
+void update_status_led()
 {
-    usbdev::Event ev;
-    while (usbdev::pop_event(ev)) {
-        switch (ev.kind) {
-        case usbdev::EvReset:      console::log("usb: reset"); break;
-        case usbdev::EvAddress:    console::log("usb: address %u", ev.a); break;
-        case usbdev::EvConfigured: console::log("usb: configured %u", ev.a); break;
-        case usbdev::EvAlternate:  console::log("usb: if %u alt %u", ev.a, ev.b); break;
-        case usbdev::EvSuspend:    console::log("usb: suspend"); break;
-        case usbdev::EvResume:     console::log("usb: resume"); break;
-        case usbdev::EvStall:
-            console::log("usb: stall bm=%02x b=%02lx v=%04x i=%04lx",
-                         ev.a, static_cast<unsigned long>(ev.c & 0xFFu),
-                         ev.b, static_cast<unsigned long>((ev.c >> 8) & 0xFFFFu));
-            break;
-        default:
-            break;
-        }
+    if (kPassthroughOnly) return;  // host_link owns the LED in DS5E_RIGHT_LED builds
+    static uint32_t last_sent = 0;
+    const uint32_t  sent = in_sent;
+    if (usbdev::configuration() != 0 && sent != last_sent) {
+        gpio_put(pins::kLedPin, ((sent / 125u) & 1u) ? 1 : 0);
+        last_sent = sent;
+    } else if (usbdev::configuration() == 0) {
+        const uint32_t ms = to_ms_since_boot(get_absolute_time()) % 2000u;
+        gpio_put(pins::kLedPin, (ms < 50u) ? 1 : 0);
     }
 }
 
@@ -682,9 +795,8 @@ void begin()
 
 void poll()
 {
-    drain_usb_events();
-
-    const bool pad_ok = auth_pad::present() &&
+    const uint32_t now_us = time_us_32();
+    const bool     pad_ok = auth_pad::present() &&
                         auth_pad::vid() == kSonyVid &&
                         (auth_pad::pid() == kDs5Pid || auth_pad::pid() == kDs5EdgePid);
 
@@ -693,6 +805,8 @@ void poll()
             console::log("mirror: pad gone -> detaching USB device");
             usbdev::detach();
             attached_to_host = false;
+            wait_off_bus = true;
+            off_bus_us = now_us;
         }
         desc.ready = false;
         fetch_step = FetchStep::Idle;
@@ -702,18 +816,30 @@ void poll()
             fwd.waiting = false;
         }
         run.running = false;
+        update_status_led();
         return;
     }
 
     if (!desc.ready || desc.claim != auth_pad::claims()) {
         if (attached_to_host) {
+            console::log("mirror: pad re-claimed -> detaching USB device");
             usbdev::detach();
             attached_to_host = false;
+            wait_off_bus = true;
+            off_bus_us = now_us;
+        }
+        if (wait_off_bus) {
+            if (static_cast<uint32_t>(now_us - off_bus_us) < kOffBusUs) {
+                update_status_led();
+                return;
+            }
+            wait_off_bus = false;
         }
         if (fetch_step == FetchStep::Idle || desc.claim != auth_pad::claims()) {
             begin_descriptor_fetch();
         }
         poll_descriptor_fetch();
+        update_status_led();
         return;
     }
 
@@ -731,7 +857,6 @@ void poll()
         }
     }
 
-    const uint32_t now_us = time_us_32();
     if (static_cast<int32_t>(now_us - next_stats_us) >= 0) {
         next_stats_us = now_us + 10'000'000u;
         console::log("mirror: cfg=%u in=%lu skips=%lu poll=%luus out=%lu spk=%lu mic=%lu ctrl=%lu/%lu",
@@ -745,6 +870,92 @@ void poll()
                      static_cast<unsigned long>(ctrl_forwarded),
                      static_cast<unsigned long>(ctrl_failed));
     }
+
+    update_status_led();
+}
+
+uint32_t input_reports_sent()
+{
+    return in_sent;
+}
+
+uint32_t set_input(bool passthrough, const ds5e_state& state)
+{
+    const uint8_t next = static_cast<uint8_t>(published_index ^ 1u);
+    Published&    p = published[next];
+    p.state = state;
+    p.passthrough = passthrough;
+    p.version = ++published_version;
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    published_index = next;
+    return p.version;
+}
+
+bool input_sent(uint32_t& version, uint32_t& at_us)
+{
+    UsbIrqLock lock;
+    if (!sent_any) return false;
+    version = sent_version;
+    at_us = sent_at_us;
+    return true;
+}
+
+bool pop_output_report(uint8_t* report, size_t& length)
+{
+    const uint8_t tail = link_out_tail;
+    if (tail == link_out_head) return false;
+    length = link_out_q[tail].len;
+    memcpy(report, link_out_q[tail].data, length);
+    std::atomic_signal_fence(std::memory_order_seq_cst);
+    link_out_tail = static_cast<uint8_t>((tail + 1u) % kOutQueueSize);
+    return true;
+}
+
+void haptic_peaks(uint8_t& left, uint8_t& right)
+{
+    uint16_t p0 = 0;
+    uint16_t p1 = 0;
+    {
+        UsbIrqLock lock;
+        p0 = haptic_peak[0];
+        p1 = haptic_peak[1];
+        haptic_peak[0] = 0;
+        haptic_peak[1] = 0;
+    }
+    left = static_cast<uint8_t>((p0 * 255u + 16384u) / 32768u);
+    right = static_cast<uint8_t>((p1 * 255u + 16384u) / 32768u);
+}
+
+uint16_t poll_interval_us()
+{
+    const uint32_t us = (poll_us_x16 + 8u) / 16u;
+    return static_cast<uint16_t>(us < 0xFFFFu ? us : 0xFFFFu);
+}
+
+uint32_t requests_forwarded()
+{
+    return ctrl_forwarded;
+}
+
+uint32_t requests_failed()
+{
+    return ctrl_failed;
+}
+
+void inject_input(char kind)
+{
+    if (!kPassthroughOnly && (kind == 'D' || kind == 'K')) {
+        inject_cmd = kind;
+    }
+}
+
+void overlay_stick(uint8_t x, uint8_t y, uint16_t ms)
+{
+    if (kPassthroughOnly) return;
+    overlay_x = x;
+    overlay_y = y;
+    const uint32_t until = time_us_32() + static_cast<uint32_t>(ms) * 1000u;
+    overlay_until_us = until ? until : 1u;
 }
 
 bool reboot_requested()

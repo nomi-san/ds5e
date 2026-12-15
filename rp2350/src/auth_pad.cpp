@@ -13,6 +13,8 @@
 #include "board_pins.h"
 #include "console.h"
 #include "hardware/gpio.h"
+#include "hardware/regs/resets.h"
+#include "hardware/resets.h"
 #include "pico/multicore.h"
 #include "pico/time.h"
 #include "pio_usb.h"
@@ -319,6 +321,10 @@ void stop()
 {
     if (!core1_launched) return;
     multicore_reset_core1();
+    // Halt PIO-USB state machines and DMA channels so setup-mode flash writes and reboots are clean.
+    const uint32_t mask = RESETS_RESET_PIO0_BITS | RESETS_RESET_PIO1_BITS | RESETS_RESET_DMA_BITS;
+    reset_block(mask);
+    unreset_block_wait(mask);
     core1_launched = false;
     shared_present.store(false, std::memory_order_release);
 }

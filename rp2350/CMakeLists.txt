@@ -32,10 +32,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(DS5E_WERROR "Treat firmware warnings as errors" OFF)
+option(DS5E_FORCE_SETUP_MODE "Start in USB setup mode even if a DualSense is attached" OFF)
+option(DS5E_ASSUME_AUTH_PAD "Start in normal mode even if no DualSense attaches at boot" OFF)
+option(DS5E_RIGHT_LED "Leave USB input in pass-through and drive onboard LED from remote D-pad Right" OFF)
 
-# Optional static IPv4 configuration for bring-up before USB setup mode is stored in flash.
-# Leave empty for unconfigured default (0.0.0.0).
-set(DS5E_DEV_IP "" CACHE STRING "Optional bring-up IPv4 address (e.g. 192.168.1.50)")
+# Optional static IPv4 configuration used only when flash holds no stored setup record.
+set(DS5E_DEV_IP "" CACHE STRING "Optional bring-up IPv4 address when flash is empty")
 set(DS5E_DEV_MASK "255.255.255.0" CACHE STRING "Optional bring-up IPv4 netmask")
 set(DS5E_DEV_GW "" CACHE STRING "Optional bring-up IPv4 gateway")
 
@@ -67,9 +69,13 @@ set(DS5E_RP2350_SOURCES
     src/auth_pad.cpp
     src/console.cpp
     src/ds5_mirror.cpp
+    src/entropy.cpp
+    src/host_link.cpp
     src/identity.cpp
     src/main.cpp
     src/network.cpp
+    src/setup_mode.cpp
+    src/storage.cpp
     src/usb_device.cpp
     src/w5500.cpp)
 
@@ -86,11 +92,14 @@ target_link_libraries(ds5e_rp2350 PRIVATE
     pico_multicore
     pico_unique_id
     pico_bootrom
+    pico_rand
     hardware_clocks
+    hardware_flash
     hardware_irq
     hardware_resets
     hardware_spi
     hardware_uart
+    hardware_watchdog
     tinyusb_host
     tinyusb_pico_pio_usb)
 
@@ -109,6 +118,15 @@ if(DS5E_DEV_IP)
         DS5E_DEV_IP_STR="${DS5E_DEV_IP}"
         DS5E_DEV_MASK_STR="${DS5E_DEV_MASK}"
         DS5E_DEV_GW_STR="${DS5E_DEV_GW}")
+endif()
+if(DS5E_FORCE_SETUP_MODE)
+    target_compile_definitions(ds5e_rp2350 PRIVATE DS5E_FORCE_SETUP_MODE=1)
+endif()
+if(DS5E_ASSUME_AUTH_PAD)
+    target_compile_definitions(ds5e_rp2350 PRIVATE DS5E_ASSUME_AUTH_PAD=1)
+endif()
+if(DS5E_RIGHT_LED)
+    target_compile_definitions(ds5e_rp2350 PRIVATE DS5E_RIGHT_LED=1)
 endif()
 
 pico_add_extra_outputs(ds5e_rp2350)

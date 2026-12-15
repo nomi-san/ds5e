@@ -23,5 +23,6 @@ enum PadStatus : uint8_t {
 
 void begin(const ds5e::BoardSetup& setup, const uint8_t mac[6]);
 void poll();
+void open_link(uint16_t port);
 
 }  // namespace network
