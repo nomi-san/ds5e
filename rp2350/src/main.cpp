@@ -1,5 +1,4 @@
-// ds5e RP2350 bring-up firmware (R0): 120 MHz system clock, UART0 console,
-// protocol SHA-256 self-test, W5500 MACRAW + ds5e::net IPv4/ARP/ICMP/UDP, and USB BOOTSEL reboot.
+// ds5e RP2350 firmware (R1): Core 1 Pico-PIO-USB host + Core 0 W5500 MACRAW & TinyUSB CDC boot.
 // MIT License.
 #include <ds5e/protocol.h>
 #include <ds5e/setup.hpp>
@@ -7,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "auth_pad.h"
 #include "board_pins.h"
 #include "console.h"
 #include "hardware/clocks.h"
@@ -15,6 +15,7 @@
 #include "network.h"
 #include "pico/bootrom.h"
 #include "pico/stdlib.h"
+#include "usb_cdc_boot.h"
 #include "w5500.h"
 
 namespace {
@@ -54,7 +55,6 @@ ds5e::BoardSetup load_bringup_setup()
 
 void run_protocol_selftest()
 {
-    // FIPS 180-4 SHA-256("abc") check + HMAC-SHA256 timing on a 64-byte STATE frame.
     static constexpr uint8_t kExpected[32] = {
         0xBA, 0x78, 0x16, 0xBF, 0x8F, 0x01, 0xCF, 0xEA, 0x41, 0x41, 0x40, 0xDE, 0x5D, 0xAE, 0x22, 0x23,
         0xB0, 0x03, 0x61, 0xA3, 0x96, 0x17, 0x7A, 0x9C, 0xB4, 0x10, 0xFF, 0x61, 0xF2, 0x00, 0x15, 0xAD,
@@ -87,8 +87,8 @@ int main()
 {
     // 120 MHz system clock: exact 12 MHz multiple required for PIO-USB Full Speed.
     set_sys_clock_khz(pins::kSysClockKhz, true);
+    sleep_ms(10);
 
-    stdio_usb_init();
     console::begin();
 
     gpio_init(pins::kLedPin);
@@ -99,11 +99,15 @@ int main()
     identity::mac(mac);
     const uint64_t bid = identity::board_id();
 
-    console::log("ds5e rp2350 R0 bring-up | sys_clk=%lu kHz | board=%08lx%08lx",
+    console::log("ds5e rp2350 R1 host | sys_clk=%lu kHz | board=%08lx%08lx",
                  static_cast<unsigned long>(clock_get_hz(clk_sys) / 1000u),
                  static_cast<unsigned long>(bid >> 32),
                  static_cast<unsigned long>(bid & 0xFFFFFFFFu));
     run_protocol_selftest();
+
+    // Start Core 1 PIO-USB host first, then Core 0 native USB device and Ethernet.
+    auth_pad::begin();
+    usb_cdc_boot::begin();
 
     const ds5e::BoardSetup setup = load_bringup_setup();
     network::begin(setup, mac);
@@ -112,20 +116,21 @@ int main()
     bool     led_on = true;
 
     while (true) {
+        usb_cdc_boot::poll();
+        auth_pad::poll();
         network::poll();
         console::poll();
 
-        // Allow 'B' over USB CDC to trigger BOOTSEL in addition to 1200-baud touch.
-        const int ch = getchar_timeout_us(0);
-        if (ch == 'B') {
+        if (usb_cdc_boot::reboot_requested()) {
             console::log("boot: entering USB BOOTSEL");
             console::flush();
+            auth_pad::stop();
             w5500::stop();
             reset_usb_boot(0, 0);
         }
 
         const uint32_t now_us = time_us_32();
-        const uint32_t period_us = w5500::link().up ? 1'000'000u : 200'000u;
+        const uint32_t period_us = auth_pad::present() ? 1'000'000u : 250'000u;
         if (static_cast<uint32_t>(now_us - last_blink_us) >= period_us) {
             last_blink_us = now_us;
             led_on = !led_on;

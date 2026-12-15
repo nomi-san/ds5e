@@ -11,6 +11,13 @@ if(NOT PICO_SDK_PATH)
     message(FATAL_ERROR "Set PICO_SDK_PATH (CMake cache variable or environment variable) to a Pico SDK 2.x tree.")
 endif()
 
+if(NOT DEFINED PICO_PIO_USB_PATH AND DEFINED ENV{PICO_PIO_USB_PATH})
+    set(PICO_PIO_USB_PATH "$ENV{PICO_PIO_USB_PATH}" CACHE PATH "Path to Pico-PIO-USB")
+endif()
+if(NOT PICO_PIO_USB_PATH)
+    message(FATAL_ERROR "Set PICO_PIO_USB_PATH (CMake cache variable or environment variable) to a Pico-PIO-USB tree.")
+endif()
+
 include("${PICO_SDK_PATH}/external/pico_sdk_import.cmake")
 
 project(ds5e_rp2350
@@ -34,6 +41,10 @@ set(DS5E_DEV_GW "" CACHE STRING "Optional bring-up IPv4 gateway")
 
 pico_sdk_init()
 
+if(NOT TARGET tinyusb_pico_pio_usb)
+    message(FATAL_ERROR "tinyusb_pico_pio_usb target was not created; verify PICO_PIO_USB_PATH=${PICO_PIO_USB_PATH}")
+endif()
+
 # Shared warning helpers expected by ../protocol and ../firmware/lib/net.
 function(ds5e_warnings target)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
@@ -53,38 +64,43 @@ add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../protocol" "${CMAKE_CURRENT_BINARY
 add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../firmware/lib/net" "${CMAKE_CURRENT_BINARY_DIR}/net")
 
 set(DS5E_RP2350_SOURCES
+    src/auth_pad.cpp
     src/console.cpp
     src/identity.cpp
     src/main.cpp
     src/network.cpp
+    src/usb_cdc_boot.cpp
     src/w5500.cpp)
 
 add_executable(ds5e_rp2350 ${DS5E_RP2350_SOURCES})
 
 target_include_directories(ds5e_rp2350 PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
+target_include_directories(ds5e_rp2350 SYSTEM PRIVATE
+    "${PICO_TINYUSB_PATH}/src"
+    "${PICO_PIO_USB_PATH}/src")
 target_link_libraries(ds5e_rp2350 PRIVATE
     ds5e::protocol
     ds5e::net
     pico_stdlib
+    pico_multicore
     pico_unique_id
     pico_bootrom
     hardware_clocks
     hardware_spi
-    hardware_uart)
+    hardware_uart
+    tinyusb_device
+    tinyusb_host
+    tinyusb_pico_pio_usb)
 
-# Apply strict warnings only to our firmware sources, leaving Pico SDK C sources at SDK defaults.
+# Apply strict warnings only to our firmware sources, leaving Pico SDK / TinyUSB C sources at SDK defaults.
 set(DS5E_FW_WARN_FLAGS -Wall -Wextra -Wpedantic -Wshadow)
 if(DS5E_WERROR)
     list(APPEND DS5E_FW_WARN_FLAGS -Werror)
 endif()
 set_source_files_properties(${DS5E_RP2350_SOURCES} PROPERTIES COMPILE_OPTIONS "${DS5E_FW_WARN_FLAGS}")
 
-# USB CDC stays active during early bring-up for 1200-baud BOOTSEL auto-reboot; console owns UART0 directly.
-pico_enable_stdio_usb(ds5e_rp2350 1)
+pico_enable_stdio_usb(ds5e_rp2350 0)
 pico_enable_stdio_uart(ds5e_rp2350 0)
-target_compile_definitions(ds5e_rp2350 PRIVATE
-    PICO_STDIO_USB_ENABLE_RESET_VIA_BAUD_RATE=1
-    PICO_STDIO_USB_RESET_MAGIC_BAUD_RATE=1200)
 
 if(DS5E_DEV_IP)
     target_compile_definitions(ds5e_rp2350 PRIVATE
